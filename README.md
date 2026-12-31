@@ -28,7 +28,7 @@ Keep the archive. The addon reads it to know what you have already, so that noth
 
 ## Install
 
-First download it: the green button "Code" on this page, then "Download ZIP". In the zip is a folder `remapster_capture` with the file `remapster_capture.lua` in it. That folder is the addon.
+First download it: the green button "Code" on this page, then "Download ZIP". In the zip, inside `remapster_capture-master`, is a folder `remapster_capture` with the file `remapster_capture.lua` in it. That inner folder is the addon.
 
 Windower 4:
 
