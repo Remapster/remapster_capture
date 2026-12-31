@@ -15,7 +15,7 @@ mark	234	0	drop to the lower floor	114.000	-84.000	0.994	0		2027-01-01T12:01:00Z
 
 ## Lines with a #
 
-They begin with `# `. Those at the top hold for all records below them, until the next ones: each session and each change of server writes them again. `server` is the number and name of the retail server. `# end of file` closes a packed file. If it is missing, the file was cut off.
+They begin with `# `. Those at the top hold for all records below them, until the next ones: the addon writes them again for each session and server, and also in between. `server` is the number and name of the retail server. `# end of file` closes a packed file. If it is missing, the file was cut off.
 
 ## Fields
 
@@ -35,5 +35,5 @@ In `name`, a backslash is written as `\\`, and any byte that is not ASCII as `\x
 ## Rules for reading
 
 - A line that does not have all ten fields, or no complete time at its end, is damaged. Skip it, the others are fine.
-- The same thing can have several positions. In the files of one player they are more than 1 yalm apart.
+- The same thing can have several positions. In the files of one player they are more than 1 yalm apart, but for rare duplicates when two games ran at once.
 - Nothing proves that a file is true. Anyone can write one.

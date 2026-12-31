@@ -42,7 +42,7 @@ Ashita v4:
 2. In the game, type `/addon load remapster_capture`
 3. To load it at each start, add the line `/addon load remapster_capture` to `scripts\default.txt`.
 
-To update, copy the new folder over the old one. Your data stays.
+To update, copy the new folder over the old one. Your data stays. If you changed `wanted.lua`, keep a copy of it first.
 
 ## Commands
 
@@ -82,7 +82,9 @@ If you send it to us through an issue, you allow Remapster to use and share it a
 
 **What it leaves out.** Monsters and NPCs that the game adds to a zone for a while have places in its memory like those of pets, so they are left out. The same goes for some places that exist many times at once, such as those of Odyssey.
 
-**It is easy on the game.** It looks twice a second and writes a file at most once a minute. If the game crashes, you lose that last minute at most.
+**It is easy on the game.** It looks twice a second. It writes once a minute if there is something new, and also when you change the zone, log out or pack. If the game crashes, you lose the last minute at most.
+
+**Two games at once.** Two characters on one computer can use the same folder. The addon looks at what the other one has written, so most things are stored once. Now and then one can be in the file twice.
 
 **If you had the old `remapster_capture`,** our own recorder before this one: its files in `data\captures` and `data\settings.xml` stay as they are. This version does not read them.
 

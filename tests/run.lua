@@ -289,6 +289,16 @@ test('a fight is remembered through a change of zone', function()
     eq(#t.records(), 0)
 end)
 
+test('a fight during a cutscene counts, and a cutscene is no absence', function()
+    local t = start()
+    t.play(5, { monster(6) })
+    t.game.busy = true
+    t.play(core.GONE + 10, { monster(5, { status = 1, claim = 1 }), monster(6, { x = 40 }) })
+    t.game.busy = false
+    t.play(20, { monster(5), monster(6, { x = 40 }) })
+    eq(#t.records(), 1)
+end)
+
 -- ------------------------------------------------------------------------------------------------ retail only
 
 test('nothing is recorded when the server is not surely a retail one, and it is said once', function()
@@ -487,6 +497,35 @@ test('archived positions keep their spot, now and after a restart', function()
     eq(read(t.dir .. 'new.txt'):sub(1, 2), '# ', 'the new file has a head too')
 end)
 
+test('pack leaves a last line without its line end whole', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    t.records()
+    write(t.dir .. 'new.txt', (read(t.dir .. 'new.txt'):gsub('\n$', '')))
+    local again = start(t.dir)
+    again.command('pack')
+    local _, path = packed(again)
+    eq(read(path):match('([^\n]*)\n# end of file\n$'):sub(1, 7), 'monster')
+end)
+
+test('pack says so when it cannot write, each time', function()
+    local t = start()
+    os.execute('mkdir -p "' .. t.dir .. 'new.txt"')
+    t.play(5, { monster(5) })
+    t.command('pack')
+    t.command('pack')
+    eq(t.heard('It cannot pack'), 2)
+end)
+
+test('clear says so when a file stays', function()
+    local t = start()
+    os.execute('mkdir -p "' .. t.dir .. 'new.txt/x"') -- a folder that is not empty cannot be deleted
+    t.command('clear')
+    t.command('yes')
+    eq(t.heard('It cannot delete'), 1)
+    eq(t.heard('is deleted'), 0)
+end)
+
 test('clear needs a yes, warns of duplicates and keeps the archive', function()
     local t = start()
     t.play(5, { monster(5) })
@@ -565,6 +604,51 @@ test('the old recorder\'s files stay as they are', function()
     eq(read(t.dir .. 'settings.xml'), '<settings/>')
 end)
 
+-- ------------------------------------------------------------------------------------------------ two clients, one folder
+
+test('two clients that see the same thing store it once', function()
+    local a = start()
+    local b = start(a.dir)
+    for _ = 1, 2 do
+        a.play(5, { monster(5), monster(6) })
+        b.play(5, { monster(5), monster(6), monster(7) })
+        a.capture:save()
+        b.capture:save()
+    end
+    eq(#a.records(), 3)
+    b.command('status')
+    eq(b.heard('This session: 1 new ones. Not packed yet: 3.'), 1)
+end)
+
+test('two clients on two servers: each record stands below the right head', function()
+    local a = start()
+    local b = start(a.dir)
+    b.game.world, b.game.world_name = 28, 'Bismarck'
+    a.play(5, { monster(5) }) a.capture:save()
+    b.play(5, { monster(6) }) b.capture:save()
+    a.play(5, { monster(7) }) a.capture:save()
+    a.command('pack')
+    b.play(5, { monster(8) }) b.capture:save()
+    local server, found = nil, {}
+    local names = list(a.dir .. 'archive')
+    for line in (read(a.dir .. 'archive/' .. names[1]) .. '# server: none\n' .. read(a.dir .. 'new.txt')):gmatch('[^\n]+') do
+        server = line:match('^# server: (.*)') or server
+        local r = core.parse(line)
+        if r then found[r.id % 0x1000] = server end
+    end
+    eq(found[5], '31 Asura') eq(found[6], '28 Bismarck') eq(found[7], '31 Asura') eq(found[8], '28 Bismarck')
+end)
+
+test('one client packs what the other wrote', function()
+    local a = start()
+    local b = start(a.dir)
+    a.play(5, { monster(5) }) a.capture:save()
+    b.command('pack')
+    eq(b.heard('Packed 1 positions'), 1)
+    a.command('pack')
+    eq(a.heard('There is nothing to pack'), 1)
+end)
+
 -- ------------------------------------------------------------------------------------------------ the list that ships
 
 test('the list of names is sound', function()
@@ -580,10 +664,10 @@ test('the list of names is sound', function()
 end)
 
 test('a mistake in the list is said, and monsters are recorded all the same', function()
-    for _, wanted in ipairs({ { patterns = { '[' } }, { names = 'Home Point #1' }, 'rubbish' }) do
+    for _, wanted in ipairs({ { patterns = { '[' } }, { patterns = { '^Home (' } }, { names = 'Home Point #1' }, 'rubbish' }) do
         local t = start(nil, wanted)
+        t.play(5, { monster(5), npc(1, 'Home Point #1'), npc(2, 'Home Point #2') })
         eq(t.heard('wanted.lua'), 1, 'said')
-        t.play(5, { monster(5), npc(1, 'Home Point #1') })
         eq(#t.records(), 1)
     end
 end)

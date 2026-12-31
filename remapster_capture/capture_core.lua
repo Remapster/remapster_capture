@@ -54,17 +54,24 @@ local function has_position(e)
 end
 
 -- A function that says whether an NPC or object is on the list (wanted.lua).
-function core.matcher(wanted)
+function core.matcher(wanted, say)
     if type(wanted) ~= 'table' then error('it does not return a table', 0) end
-    local ids, names = {}, {}
+    local ids, names, wrong = {}, {}, {}
     for _, id in ipairs(wanted.ids or {}) do ids[id] = true end
     for _, name in ipairs(wanted.names or {}) do names[name] = true end
-    for _, pattern in ipairs(wanted.patterns or {}) do (''):find(pattern) end -- an error if it is no pattern
+    local function fits(name, pattern)
+        local fine, found = pcall(string.find, name, pattern)
+        if not fine and not wrong[pattern] then
+            wrong[pattern] = true
+            say('A pattern in wanted.lua has a mistake and is left out: ' .. pattern .. ' (' .. found .. ')')
+        end
+        return fine and found ~= nil
+    end
     return function(id, name)
         if names[name] == nil then
             names[name] = false
             for _, pattern in ipairs(wanted.patterns or {}) do
-                if name:find(pattern) then names[name] = true end
+                names[name] = names[name] or fits(name, pattern)
             end
         end
         return ids[id] or names[name]
@@ -122,7 +129,7 @@ function core.new(o)
         clear_since = 0,  -- when the last cutscene or change of zone was over
         next_scan = 0, next_save = 0,
     }, Capture)
-    local fine, wants = pcall(function() return core.matcher(o.wanted or require('wanted')) end)
+    local fine, wants = pcall(function() return core.matcher(o.wanted or require('wanted'), o.say) end)
     if not fine then
         self.say('There is a mistake in wanted.lua, so only monsters are recorded: ' .. tostring(wants))
     end
@@ -147,34 +154,65 @@ function Capture:archived()
     return paths
 end
 
+-- Takes the spots of all records in a text. Gives the number of records and of damaged lines.
+function Capture:read(text)
+    local good, damaged = 0, 0
+    for line in text:gmatch('[^\r\n]+') do
+        local r = core.parse(line)
+        if r then
+            good = good + 1
+            if not self:claim(r) then self:drop(r) end
+        elseif line:sub(1, 1) ~= '#' then
+            damaged = damaged + 1
+        end
+    end
+    return good, damaged
+end
+
 -- Reads all files again: which spots are taken, and how much is not packed yet.
 function Capture:load()
-    self.spots = {}      -- by zone, then by id and name: a list of positions
-    self.pending = {}    -- lines that are not written yet
-    self.last_head = nil -- the head above the newest line
-    self.unpacked = 0
+    self.spots = {}   -- by zone, then by id and name: a list of positions
+    self.pending = {} -- records that are not written yet
+    self.size = 0     -- how much of new.txt is known
+    self.unpacked = 0 -- how many records are in it
     local damaged = 0
-    local function read(path)
-        local good = 0
+    for _, path in ipairs(self:archived()) do
         local file = io.open(path, 'rb')
-        local text = file and file:read('*a') or ''
-        if file then file:close() end
-        for line in text:gmatch('[^\r\n]+') do
-            local r = core.parse(line)
-            if r then
-                self:claim(r)
-                good = good + 1
-            elseif line:sub(1, 1) ~= '#' then
-                damaged = damaged + 1
-            end
+        if file then
+            local _, bad = self:read(file:read('*a') or '')
+            damaged = damaged + bad
+            file:close()
         end
-        return good
     end
-    for _, path in ipairs(self:archived()) do read(path) end
-    self.unpacked = read(self:new_file())
+    damaged = damaged + self:catch_up()
     if damaged > 0 then
         self.say(damaged .. ' damaged lines in the files were skipped. They stay in the files, and all others are fine.')
     end
+end
+
+-- Reads what is in new.txt and not known yet: all of it at the start, and later what a second game on this computer has added.
+-- Gives the number of damaged lines.
+function Capture:catch_up()
+    local file = io.open(self:new_file(), 'rb')
+    local size = file and file:seek('end') or 0
+    local damaged = 0
+    if size ~= self.size then
+        self.last_head = nil
+        if size < self.size then self.size, self.unpacked = 0, 0 end -- the other one has packed or cleared
+        if file then
+            file:seek('set', self.size)
+            local good
+            good, damaged = self:read(file:read('*a') or '')
+            self.unpacked = self.unpacked + good
+        end
+        self.size = size
+    end
+    if file then file:close() end
+    return damaged
+end
+
+local function near(a, b)
+    return (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2 <= core.SPOT ^ 2
 end
 
 -- Takes the spot of a record. False if the same thing has one there already.
@@ -185,10 +223,21 @@ function Capture:claim(r)
     local spots = zone[key] or {}
     zone[key] = spots
     for _, s in ipairs(spots) do
-        if (s.x - r.x) ^ 2 + (s.y - r.y) ^ 2 + (s.z - r.z) ^ 2 <= core.SPOT ^ 2 then return false end
+        if near(s, r) then return false end
     end
     spots[#spots + 1] = { x = r.x, y = r.y, z = r.z }
     return true
+end
+
+-- Drops what is not written yet, if the other game was faster with the same.
+function Capture:drop(r)
+    for i = #self.pending, 1, -1 do
+        local p = self.pending[i]
+        if p.zone == r.zone and p.id == r.id and p.name == r.name and near(p, r) then
+            table.remove(self.pending, i)
+            self.session = self.session - 1
+        end
+    end
 end
 
 function Capture:head()
@@ -206,38 +255,47 @@ function Capture:store(r)
     r.name = clean(r.name)
     if not self:claim(r) then return false end
     r.time = os.date('!%Y-%m-%dT%H:%M:%SZ')
-    local head = self:head()
-    if head ~= self.last_head then
-        self.pending[#self.pending + 1] = head
-        self.last_head = head
-    end
-    self.pending[#self.pending + 1] = line_of(r)
-    self.unpacked = self.unpacked + 1
+    r.head = self:head()
+    self.pending[#self.pending + 1] = r
     self.session = self.session + 1
     return true
 end
 
--- Adds the new lines to the end of the file. What is in the file already is never written again, so it cannot be lost here.
+-- Adds a text to the end of a file, or gives false and the reason. A last line that was cut off, by a crash for example, must not
+-- swallow the new text.
+local function append(path, text)
+    local file, problem = io.open(path, 'a+b')
+    if not file then return false, problem end
+    if (file:seek('end') or 0) > 0 and file:seek('end', -1) and file:read(1) ~= '\n' then text = '\n' .. text end
+    file:seek('end')
+    local written, why = file:write(text)
+    local closed, why_not = file:close()
+    return written and closed and #text, why or why_not
+end
+
+-- Adds the new records to the end of new.txt. What is in the file already is never written again, so it cannot be lost here.
 function Capture:save()
+    self:catch_up()
     if #self.pending == 0 then return true end
-    local file, problem = io.open(self:new_file(), 'a+b')
-    if file then
-        -- A line that was cut off, by a crash for example, must not swallow the next one.
-        local cut = file:seek('end') > 0 and file:seek('end', -1) and file:read(1) ~= '\n'
-        file:seek('end')
-        local written, why = file:write(cut and '\n' or '', table.concat(self.pending, '\n'), '\n')
-        local closed, why_not = file:close()
-        if written and closed then
-            self.pending, self.failed = {}, false
-            return true
+    local lines, head = {}, self.last_head
+    for _, r in ipairs(self.pending) do
+        if r.head ~= head then
+            head = r.head
+            lines[#lines + 1] = head
         end
-        problem = why or why_not
+        lines[#lines + 1] = line_of(r)
     end
-    if not self.failed then
+    local added, problem = append(self:new_file(), table.concat(lines, '\n') .. '\n')
+    if not added then
+        if not self.failed then
+            self.say('It cannot write ' .. on_windows(self:new_file()) .. ' (' .. tostring(problem) .. '). It will try again.')
+        end
         self.failed = true
-        self.say('It cannot write ' .. on_windows(self:new_file()) .. ' (' .. tostring(problem) .. '). It will try again.')
+        return false
     end
-    return false
+    self.size, self.unpacked = self.size + added, self.unpacked + #self.pending
+    self.last_head, self.pending, self.failed = head, {}, false
+    return true
 end
 
 -- ------------------------------------------------------------------------------------------------ looking at the game
@@ -278,23 +336,21 @@ end
 -- map_of(entity), if the loader can tell the map.
 function Capture:scan(now, game)
     self.game = game
+    if game and game.busy then self.clear_since = now end -- things may stand elsewhere in it, but a fight still counts
     if not game then
         self.why = 'the character is not in the game'
-        self:save()
+        self.clear_since = now
+        if #self.pending > 0 then self:save() end
     elseif not WORLDS[game.world] or game.world_name and game.world_name ~= WORLDS[game.world] then
         self.why = 'this is not surely a retail server'
         if not self.told then
             self.told = true
             self.say('Nothing is recorded: ' .. self.why .. '.')
         end
-    elseif game.busy then
-        self.why = 'a cutscene is running'
     else
-        self.why = nil
+        self.why = game.busy and 'a cutscene is running' or nil
         for _, e in ipairs(game.entities) do self:look_at(now, e) end
-        return
     end
-    self.clear_since = now
 end
 
 -- For every frame. `read` gives the game, see scan. An error must not come again with every frame, so the first one ends it.
@@ -322,7 +378,7 @@ function commands.status(self)
     self.say(self.why and 'Not recording: ' .. self.why .. '.' or 'Recording on ' .. WORLDS[self.game.world] .. '.')
     local here = 0
     for _, spots in pairs(self.game and self.spots[self.game.zone] or {}) do here = here + #spots end
-    self.say(('This zone: %d positions. This session: %d new ones. Not packed yet: %d.'):format(here, self.session, self.unpacked))
+    self.say(('This zone: %d positions. This session: %d new ones. Not packed yet: %d.'):format(here, self.session, self.unpacked + #self.pending))
 end
 
 function commands.mark(self, _, ...)
@@ -341,7 +397,10 @@ end
 
 -- The file moves as it is, so nothing can get lost on the way.
 function commands.pack(self)
-    if not self:save() then return end
+    if not self:save() then
+        self.say('It cannot pack, because it cannot write ' .. on_windows(self:new_file()) .. '.')
+        return
+    end
     if self.unpacked == 0 then
         self.say('There is nothing to pack.')
         return
@@ -353,13 +412,9 @@ function commands.pack(self)
         self.say('It cannot pack: ' .. tostring(problem))
         return
     end
-    local file = io.open(path, 'ab')
-    if file then
-        file:write('# end of file\n')
-        file:close()
-    end
+    append(path, '# end of file\n')
     self.say(('Packed %d positions. Attach this file to an issue on GitHub: %s'):format(self.unpacked, on_windows(path)))
-    self.unpacked, self.last_head = 0, nil
+    self.unpacked, self.size, self.last_head = 0, 0, nil
 end
 
 function commands.clear(self, now, what)
@@ -378,10 +433,20 @@ function commands.yes(self, now)
     end
     local paths = question.all and self:archived() or {}
     paths[#paths + 1] = self:new_file()
-    for _, path in ipairs(paths) do os.remove(path) end
+    local all_gone = true
+    for _, path in ipairs(paths) do
+        os.remove(path)
+        local file = io.open(path, 'rb')
+        if file then
+            file:close()
+            all_gone = false
+            self.say('It cannot delete ' .. on_windows(path) .. '. Is it open in another program?')
+        end
+    end
     self:load()
     -- What is in sight may be recorded again. Who has fought stays ignored.
     for _, s in pairs(self.seen) do s.last = nil end
+    if not all_gone then return end
     self.say(question.all and 'All data is deleted.' or 'The data that was not packed is deleted.')
 end
 
