@@ -1,0 +1,606 @@
+-- Tests of the core outside the game. From the repository's root, with either Lua:
+--   lua5.1 tests/run.lua
+--   luajit tests/run.lua
+package.path = 'remapster_capture/?.lua;' .. package.path
+local core = require('capture_core')
+
+local tests = {}
+local function test(name, run) tests[#tests + 1] = { name = name, run = run } end
+
+local function eq(got, wanted, what)
+    if got ~= wanted then
+        error(('%s: expected %s, got %s'):format(what or 'value', tostring(wanted), tostring(got)), 2)
+    end
+end
+
+local function read(path)
+    local file = io.open(path, 'rb')
+    if not file then return nil end
+    local text = file:read('*a')
+    file:close()
+    return text
+end
+
+local function write(path, text)
+    local file = assert(io.open(path, 'wb'))
+    file:write(text)
+    file:close()
+end
+
+local function list(dir)
+    local names = {}
+    local pipe = io.popen('ls "' .. dir .. '" 2>/dev/null')
+    for name in pipe:lines() do names[#names + 1] = name end
+    pipe:close()
+    return names
+end
+
+-- ------------------------------------------------------------------------------------------------ a small game
+
+local ZONE = 100
+local function id_of(index, zone) return 0x1000000 + (zone or ZONE) * 0x1000 + index end
+
+local function monster(index, fields)
+    local e = { index = index, id = id_of(index), name = 'Wild Rabbit', spawn_type = 16, x = 10, y = 20, z = -5, hpp = 100,
+        status = 0, claim = 0, visible = true, model = 268 }
+    for k, v in pairs(fields or {}) do e[k] = v end
+    return e
+end
+
+local function npc(index, name, fields)
+    local e = monster(index, { name = name, spawn_type = 2, model = 51 })
+    for k, v in pairs(fields or {}) do e[k] = v end
+    return e
+end
+
+local WANTED = { names = { 'Home Point #1', '???' }, patterns = { '^Waypoint' }, ids = { id_of(77) } }
+
+-- A capture in a folder of its own, with a clock and a game that the test moves on.
+local function start(dir, wanted)
+    if not dir then
+        dir = os.tmpname()
+        os.remove(dir)
+        os.execute('mkdir -p "' .. dir .. '"')
+        dir = dir .. '/'
+    end
+    local t = { dir = dir, said = {}, now = 0 }
+    t.game = { world = 31, world_name = 'Asura', zone = ZONE, me = { x = 1, y = 2, z = 3 }, pets = {}, entities = {} }
+    t.capture = core.new({
+        dir = dir, loader = 'Test', slash = '/x/', version = '9.9', wanted = wanted or WANTED,
+        list = list,
+        make_dir = function(path) os.execute('mkdir -p "' .. path .. '"') end,
+        say = function(line) t.said[#t.said + 1] = line end,
+    })
+    -- Lets so many seconds of the game go by, with these entities in it.
+    function t.play(seconds, entities)
+        if entities then t.game.entities = entities end
+        local stop = t.now + seconds
+        while t.now < stop do
+            t.now = t.now + 0.5
+            t.capture:tick(t.now, function() return t.game end)
+        end
+    end
+    function t.command(...) t.capture:command(t.now, { ... }) end
+    -- Everything stored so far, read back from the files as a player would find them.
+    function t.records()
+        t.capture:save()
+        local out = {}
+        for line in (read(dir .. 'new.txt') or ''):gmatch('[^\n]+') do
+            if line:sub(1, 1) ~= '#' then out[#out + 1] = line end
+        end
+        return out
+    end
+    function t.heard(what)
+        local n = 0
+        for _, line in ipairs(t.said) do
+            if line:find(what, 1, true) then n = n + 1 end
+        end
+        return n
+    end
+    return t
+end
+
+-- ------------------------------------------------------------------------------------------------ what is recorded
+
+test('an idle monster is recorded once, with all its fields', function()
+    local t = start()
+    t.play(10, { monster(5) })
+    local r = t.records()
+    eq(#r, 1)
+    local time = r[1]:match('\t([^\t]*)$')
+    eq(r[1], table.concat({ 'monster', 100, id_of(5), 'Wild Rabbit', '10.000', '20.000', '-5.000', '', 268, time }, '\t'))
+    eq(time:find('^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$'), 1, 'time')
+end)
+
+test('a map number is asked for only when something is recorded', function()
+    local t, asked = start(), 0
+    t.game.map_of = function() asked = asked + 1; return 3 end
+    t.play(10, { monster(5), npc(6, 'Nobody') })
+    eq(asked, 1)
+    eq(core.parse(t.records()[1]).map, 3)
+end)
+
+test('NPCs and objects are recorded by name, pattern or id, and no others', function()
+    local t = start()
+    t.play(5, { npc(1, 'Home Point #1'), npc(2, 'Waypoint'), npc(77, 'Whoever'), npc(4, 'Faustin'), npc(5, '???', { spawn_type = 34 }) })
+    local kinds = {}
+    for _, line in ipairs(t.records()) do
+        local r = core.parse(line)
+        kinds[r.name] = r.kind
+    end
+    eq(kinds['Home Point #1'], 'npc')
+    eq(kinds['Waypoint'], 'npc')
+    eq(kinds['Whoever'], 'npc')
+    eq(kinds['???'], 'object')
+    eq(kinds['Faustin'], nil)
+end)
+
+test('players, trusts, pets and one\'s own character are never recorded', function()
+    local t = start(nil, { names = { 'Playername' }, patterns = { '.' }, ids = { 1234 } })
+    local entities = {
+        monster(0x400, { id = 1234, name = 'Playername', spawn_type = 1 }),
+        monster(0x401, { id = 1235, name = 'Playername', spawn_type = 9 }),
+        monster(0x402, { id = 1236, name = 'Playername', spawn_type = 13 }),
+        monster(0x700, { name = 'Shantotto', spawn_type = 14 }),
+        monster(0x701, { name = 'Carbuncle', spawn_type = 2 }),
+        monster(0x702, { name = 'CrabFamiliar', spawn_type = 16 }),
+        -- A player in a slot or with a type that is not theirs is still no thing of the zone.
+        monster(0x403, { id = 1237, name = 'Playername', spawn_type = 16 }),
+        monster(9, { id = 1238, name = 'Playername', spawn_type = 2 }),
+        monster(10, { name = 'Playername', spawn_type = 1 }),
+        -- A charmed monster keeps its slot.
+        monster(11, { name = 'Sheep' }),
+    }
+    t.game.pets[11] = true
+    t.play(30, entities)
+    eq(#t.records(), 0)
+    t.command('status')
+    t.command('mark', 'here')
+    eq(#t.records(), 1, 'only the mark')
+    eq((read(t.dir .. 'new.txt')):find('Playername', 1, true), nil)
+end)
+
+test('slots that are empty, left over from another zone or without a position are not recorded', function()
+    local t = start()
+    t.play(10, {
+        monster(1, { spawn_type = 0 }),
+        monster(2, { id = id_of(2, 101) }),
+        monster(3, { x = 0, y = 0, z = 0 }),
+        monster(4, { x = 0 / 0 }),
+        monster(8, { y = false }),
+        monster(5, { visible = false }),
+        monster(6, { hpp = 0 }),
+        monster(7, { spawn_type = 130 }),
+    })
+    eq(#t.records(), 0)
+end)
+
+test('nothing is recorded in the first moments, in a cutscene or while zoning', function()
+    local t = start()
+    t.play(1, { monster(1) })
+    eq(#t.records(), 0, 'too early')
+    t.game.busy = true
+    t.play(20)
+    eq(#t.records(), 0, 'cutscene')
+    t.game.busy = false
+    t.play(1)
+    eq(#t.records(), 0, 'just after it')
+    t.play(5)
+    eq(#t.records(), 1, 'later')
+end)
+
+-- ------------------------------------------------------------------------------------------------ the 1-yalm rule
+
+test('another position of the same one is stored only more than a yalm away from all, height included', function()
+    local t = start()
+    local function appear(x, y, z)
+        t.play(5, { monster(5, { x = x, y = y, z = z }) })
+        t.play(core.GONE + 5, {})
+    end
+    appear(10, 20, -5)
+    appear(10.6, 20.6, -5)
+    eq(#t.records(), 1, 'within a yalm')
+    appear(10, 20, -6.5)
+    eq(#t.records(), 2, 'higher up')
+    appear(12, 20, -5)
+    eq(#t.records(), 3, 'to the side')
+    appear(11.5, 20, -5)
+    eq(#t.records(), 3, 'near one of the older ones')
+end)
+
+test('another id or another name at the same spot is somebody else', function()
+    local t = start()
+    t.play(5, { monster(5), monster(6) })
+    t.play(core.GONE + 5, {})
+    t.play(5, { monster(5, { name = 'Forest Hare' }) })
+    eq(#t.records(), 3)
+end)
+
+test('one that walks leaves one position each time it appears, not a trail', function()
+    local t = start()
+    for step = 1, 60 do
+        t.play(1, { monster(5, { x = step * 3 }), npc(2, 'Waypoint', { x = step * 3 }) })
+    end
+    eq(#t.records(), 2)
+    t.play(core.GONE / 2, {})
+    t.play(5, { monster(5, { x = 300 }) })
+    eq(#t.records(), 2, 'out of sight for a moment only')
+    t.play(core.GONE + 5, {})
+    t.play(5, { monster(5, { x = 300 }) })
+    eq(#t.records(), 3, 'a new appearance')
+end)
+
+-- ------------------------------------------------------------------------------------------------ monsters after a fight
+
+for what, fields in pairs({ fighting = { status = 1 }, claimed = { claim = 1234 }, hurt = { hpp = 99 } }) do
+    test('a monster once seen ' .. what .. ' is ignored, also when it comes back into sight', function()
+        local t = start()
+        t.play(1, { monster(5, fields) })
+        t.play(30, { monster(5) })
+        t.play(core.GONE + 5, {})
+        t.play(30, { monster(5, { x = 50 }) })
+        t.play(core.GONE + 5, { monster(5, { visible = false }) })
+        t.play(30, { monster(5, { x = 90 }) })
+        eq(#t.records(), 0)
+    end)
+end
+
+test('a fight counts also when the monster is out of sight', function()
+    local t = start()
+    t.play(1, { monster(5, { status = 1, visible = false }) })
+    t.play(30, { monster(5) })
+    eq(#t.records(), 0)
+end)
+
+test('a monster that died and appears again counts as new', function()
+    local t = start()
+    t.play(1, { monster(5, { status = 1, claim = 1234, hpp = 40 }) })
+    t.play(5, { monster(5, { status = 3, claim = 1234, hpp = 0 }) })
+    t.play(5, { monster(5, { status = 3, claim = 1234, hpp = 0, visible = false }) })
+    eq(#t.records(), 0, 'the corpse')
+    t.play(5, { monster(5, { x = 60 }) })
+    eq(#t.records(), 1, 'the next one')
+end)
+
+test('an empty slot is no death', function()
+    local t = start()
+    t.play(1, { monster(5, { status = 1 }) })
+    t.play(5, { monster(5, { status = 0, hpp = 0 }) })
+    t.play(30, { monster(5) })
+    eq(#t.records(), 0)
+end)
+
+test('a charmed monster is ignored after it is let go', function()
+    local t = start()
+    t.game.pets[5] = true
+    t.play(5, { monster(5) })
+    t.game.pets = {}
+    t.play(30)
+    eq(#t.records(), 0)
+end)
+
+test('a fight is remembered through a change of zone', function()
+    local t = start()
+    t.play(1, { monster(5, { status = 1 }) })
+    t.game.zone = 101
+    t.play(100, {})
+    t.game.zone = ZONE
+    t.play(10, { monster(5) })
+    eq(#t.records(), 0)
+end)
+
+-- ------------------------------------------------------------------------------------------------ retail only
+
+test('nothing is recorded when the server is not surely a retail one, and it is said once', function()
+    for _, sign in ipairs({ {}, { world = 0 }, { world = 100, world_name = 'Asura' }, { world = 31, world_name = 'LandSandBoat' },
+        { world = 0, world_name = 'Asura' }, { world_name = 'Asura' }, { world = 31, world_name = '' } }) do
+        local t = start()
+        t.game.world, t.game.world_name = sign.world, sign.world_name
+        t.play(200, { monster(5), npc(1, 'Home Point #1') })
+        t.command('mark', 'a note')
+        t.capture:save()
+        eq(read(t.dir .. 'new.txt'), nil, 'file')
+        eq(t.heard('Nothing is recorded'), 1, 'said')
+    end
+end)
+
+test('a loader that has no name of the world can leave it out', function()
+    local t = start()
+    t.game.world_name = nil
+    t.play(5, { monster(5) })
+    eq(#t.records(), 1)
+end)
+
+test('the head of the file says format, addon, loader and server, and a change of server is written down', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    t.game.world, t.game.world_name = 28, 'Bismarck'
+    t.play(5, { monster(6) })
+    t.records()
+    local text = read(t.dir .. 'new.txt')
+    eq(text:find('# format: remapster-capture/2\n', 1, true) ~= nil, true, 'format')
+    eq(text:find('# addon: remapster_capture 9.9\n', 1, true) ~= nil, true, 'addon')
+    eq(text:find('# loader: Test\n', 1, true) ~= nil, true, 'loader')
+    local first, second = text:find('# server: 31 Asura\n', 1, true), text:find('# server: 28 Bismarck\n', 1, true)
+    eq(first and second and first < second, true, 'servers')
+end)
+
+-- ------------------------------------------------------------------------------------------------ marks
+
+test('a mark stores the player\'s own place with its note', function()
+    local t = start()
+    t.play(1, {})
+    t.game.map_of = function(e) return e == t.game.me and 7 end
+    t.command('mark', 'hidden', 'passage')
+    local r = core.parse(t.records()[1])
+    eq(r.kind, 'mark')
+    eq(r.name, 'hidden passage')
+    eq(r.id, 0)
+    eq(r.x, 1)
+    eq(r.map, 7)
+    t.command('mark', 'hidden', 'passage')
+    eq(#t.records(), 1, 'the same again')
+    t.command('mark', 'another thing')
+    eq(#t.records(), 2, 'another note')
+    t.command('mark')
+    eq(#t.records(), 2, 'no note')
+end)
+
+test('odd characters cannot break a line', function()
+    local t = start()
+    t.play(1, {})
+    t.command('mark', 'a\tb\nc\\d\227\129')
+    local r = t.records()
+    eq(#r, 1)
+    eq(core.parse(r[1]).name, 'a b c\\\\d\\xE3\\x81')
+end)
+
+-- ------------------------------------------------------------------------------------------------ files
+
+test('files are written seldom, and when the character leaves the game', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    eq(read(t.dir .. 'new.txt'), nil, 'not at once')
+    t.play(core.SAVE)
+    eq(read(t.dir .. 'new.txt') ~= nil, true, 'after a minute')
+    local before = read(t.dir .. 'new.txt')
+    t.play(3, { monster(6) })
+    eq(read(t.dir .. 'new.txt'), before, 'not at once')
+    local game = t.game
+    t.game = nil
+    t.play(1)
+    eq(read(t.dir .. 'new.txt') ~= before, true, 'logged out')
+    t.game = game
+end)
+
+test('what is stored is known again after a restart', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    t.capture:save()
+    local again = start(t.dir)
+    again.play(5, { monster(5), monster(6) })
+    eq(#again.records(), 2)
+end)
+
+test('a damaged file loses nothing but its damaged lines', function()
+    local t = start()
+    t.play(5, { monster(5), monster(6) })
+    t.records()
+    local good = read(t.dir .. 'new.txt')
+    local half = good:match('(monster[^\n]*)\n$'):sub(1, -5)
+    local damaged = 'rubbish\0\0\n' .. good .. 'monster\t100\tx\ty\n' .. half:gsub(tostring(id_of(6)), tostring(id_of(7)))
+    write(t.dir .. 'new.txt', damaged)
+    local again = start(t.dir)
+    eq(again.heard('3 damaged lines'), 1, 'said')
+    again.play(5, { monster(5), monster(6), monster(7) })
+    again.capture:save()
+    local text = read(t.dir .. 'new.txt')
+    eq(text:sub(1, #damaged), damaged, 'the old bytes')
+    eq(text:sub(#damaged + 1, #damaged + 3), '\n# ', 'a line of its own')
+    local third = start(t.dir)
+    third.play(5, { monster(5), monster(6), monster(7) })
+    third.capture:save()
+    eq(read(t.dir .. 'new.txt'), text, 'nothing is stored twice')
+end)
+
+test('a file cut off at any byte is read without an error, and is never shortened', function()
+    local t = start()
+    t.play(5, { monster(5), npc(1, 'Home Point #1') })
+    t.records()
+    local good = read(t.dir .. 'new.txt')
+    for cut = 0, #good do
+        write(t.dir .. 'new.txt', good:sub(1, cut))
+        local again = start(t.dir)
+        again.play(3, { monster(5), npc(1, 'Home Point #1') })
+        again.capture:save()
+        local text = read(t.dir .. 'new.txt')
+        eq(text:sub(1, cut), good:sub(1, cut), 'the start')
+        local whole = {}
+        for line in text:gmatch('[^\n]+') do
+            local r = core.parse(line)
+            if r then whole[r.name] = (whole[r.name] or 0) + 1 end
+        end
+        eq(whole['Wild Rabbit'], 1, 'rabbit, cut at ' .. cut)
+        eq(whole['Home Point #1'], 1, 'home point, cut at ' .. cut)
+    end
+end)
+
+test('a file that cannot be written is said once, and its records are kept for later', function()
+    local t = start()
+    os.execute('mkdir -p "' .. t.dir .. 'new.txt"') -- a folder in its place
+    t.play(5, { monster(5) })
+    t.play(core.SAVE * 3)
+    eq(t.heard('cannot write'), 1)
+    os.execute('rmdir "' .. t.dir .. 'new.txt"')
+    t.play(core.SAVE + 1)
+    eq(#t.records(), 1)
+end)
+
+test('an error stops the recording and is said once', function()
+    local t = start()
+    for i = 1, 20 do
+        t.capture:tick(i, function() error('broken') end)
+    end
+    eq(t.heard('Stopped'), 1)
+    t.command('status')
+    eq(t.heard('Not recording'), 1)
+end)
+
+-- ------------------------------------------------------------------------------------------------ pack and clear
+
+local function packed(t)
+    local names = list(t.dir .. 'archive')
+    return names, names[1] and t.dir .. 'archive/' .. names[1]
+end
+
+test('pack makes one file, says where it is and starts fresh', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    t.command('pack')
+    local names, path = packed(t)
+    eq(#names, 1)
+    eq(names[1]:find('^remapster_capture_%d+%-%d+%-%d+_%d+%.txt$'), 1, 'name')
+    eq(t.heard(path), 1, 'path')
+    eq(read(t.dir .. 'new.txt'), nil)
+    local text = read(path)
+    eq(text:sub(1, 2), '# ')
+    eq(text:find('Wild Rabbit', 1, true) ~= nil, true)
+    eq(text:sub(-15), '\n# end of file\n')
+    t.command('pack')
+    eq(#packed(t), 1, 'nothing to pack')
+end)
+
+test('archived positions keep their spot, now and after a restart', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    t.command('pack')
+    t.play(core.GONE + 5, {})
+    t.play(5, { monster(5) })
+    eq(#t.records(), 0)
+    local again = start(t.dir)
+    again.play(5, { monster(5) })
+    eq(#again.records(), 0)
+    again.play(core.GONE + 5, {})
+    again.play(5, { monster(5, { x = 40 }) })
+    eq(#again.records(), 1)
+    eq(again.records()[1]:find('monster', 1, true), 1)
+    eq(read(t.dir .. 'new.txt'):sub(1, 2), '# ', 'the new file has a head too')
+end)
+
+test('clear needs a yes, warns of duplicates and keeps the archive', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    t.command('pack')
+    t.play(5, { monster(6) })
+    t.command('yes')
+    eq(#t.records(), 1, 'a yes to nothing')
+    t.command('clear')
+    eq(t.heard('duplicates'), 1)
+    eq(#t.records(), 1, 'not yet')
+    t.command('yes')
+    eq(#packed(t), 1)
+    t.play(5, { monster(5), monster(6) })
+    eq(#t.records(), 1, 'only what is not in the archive')
+end)
+
+test('clear all removes the archive too, but no file that is not ours', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    t.command('pack')
+    write(t.dir .. 'archive/mine.txt', 'my own notes')
+    t.command('clear', 'all')
+    eq(t.heard('duplicates'), 1)
+    t.command('yes')
+    eq(#packed(t), 1)
+    eq(read(t.dir .. 'archive/mine.txt'), 'my own notes')
+    t.play(5, { monster(5) })
+    eq(#t.records(), 1)
+end)
+
+test('a yes counts only right after its question', function()
+    local t = start()
+    t.play(5, { monster(5) })
+    t.command('clear')
+    t.play(core.CONFIRM + 1)
+    t.command('yes')
+    eq(#t.records(), 1, 'too late')
+    t.command('clear')
+    t.command('status')
+    t.command('yes')
+    eq(#t.records(), 1, 'something else came between')
+end)
+
+test('a fight is not forgotten by clear', function()
+    local t = start()
+    t.play(1, { monster(5, { status = 1 }) })
+    t.command('clear')
+    t.command('yes')
+    t.play(10, { monster(5) })
+    eq(#t.records(), 0)
+end)
+
+test('status counts this zone and this session', function()
+    local t = start()
+    t.play(5, { monster(5), monster(6) })
+    t.command('pack')
+    t.play(5, { monster(7) })
+    t.command()
+    eq(t.heard('Recording'), 1)
+    eq(t.heard('This zone: 3 positions. This session: 3 new ones. Not packed yet: 1.'), 1)
+    t.command('nonsense')
+    eq(t.heard('rcap help'), 1)
+end)
+
+test('the old recorder\'s files stay as they are', function()
+    local t = start()
+    os.execute('mkdir -p "' .. t.dir .. 'captures"')
+    write(t.dir .. 'captures/100.json', '{"format": "remapster-capture/1"}')
+    write(t.dir .. 'settings.xml', '<settings/>')
+    local again = start(t.dir)
+    again.play(5, { monster(5) })
+    again.command('pack')
+    again.command('clear', 'all')
+    again.command('yes')
+    eq(read(t.dir .. 'captures/100.json'), '{"format": "remapster-capture/1"}')
+    eq(read(t.dir .. 'settings.xml'), '<settings/>')
+end)
+
+-- ------------------------------------------------------------------------------------------------ the list that ships
+
+test('the list of names is sound', function()
+    local wanted = require('wanted')
+    local wants = core.matcher(wanted)
+    for _, name in ipairs({ 'Home Point #1', 'Home Point #5', 'Survival Guide', 'Waypoint', 'Proto-Waypoint', '???', 'Rabid Wolf, I.M.',
+        'Eschan Portal #15', 'Veridical Conflux #01', ' Veridical Conflux #01', 'TR-08 Martello', 'Treasure Coffer' }) do
+        eq(wants(1, name), true, name)
+    end
+    for _, name in ipairs({ 'Faustin', '', 'Moogle', 'Door:House' }) do
+        eq(wants(1, name), false, name)
+    end
+end)
+
+test('a mistake in the list is said, and monsters are recorded all the same', function()
+    for _, wanted in ipairs({ { patterns = { '[' } }, { names = 'Home Point #1' }, 'rubbish' }) do
+        local t = start(nil, wanted)
+        eq(t.heard('wanted.lua'), 1, 'said')
+        t.play(5, { monster(5), npc(1, 'Home Point #1') })
+        eq(#t.records(), 1)
+    end
+end)
+
+test('the commands in the texts are written as this loader wants them', function()
+    local t = start()
+    t.command('help')
+    eq(t.heard('/x/rcap mark <note>'), 1)
+end)
+
+local failed = 0
+for _, t in ipairs(tests) do
+    local ok, problem = xpcall(t.run, debug.traceback)
+    if not ok then
+        failed = failed + 1
+        print('FAILED  ' .. t.name .. '\n        ' .. problem)
+    end
+end
+print(('%d tests, %d failed (%s)'):format(#tests, failed, jit and jit.version or _VERSION))
+os.exit(failed == 0 and 0 or 1)

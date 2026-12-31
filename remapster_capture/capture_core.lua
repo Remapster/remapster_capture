@@ -1,0 +1,403 @@
+-- Everything that remapster_capture decides: what is recorded, when, and how the files look. It asks nothing of the game itself.
+-- on_windower.lua and on_ashita.lua read the game and hand over what they see.
+--
+-- No network, no packets. The only files it touches are new.txt and the folder archive, in the folder it is given.
+
+local core = {}
+
+core.NAME = 'remapster_capture'
+core.COMMAND = 'rcap'
+core.VERSION = '2.0.0'
+core.FORMAT = 'remapster-capture/2' -- FORMAT.md describes it
+
+-- All in seconds, but the first.
+core.SPOT = 1     -- yalms: a position this near to a stored one of the same thing is not stored again
+core.SCAN = 0.5   -- between two looks at the game
+core.SETTLE = 2   -- something has to be in sight this long before its position counts
+core.GONE = 60    -- out of sight this long, it counts as appearing anew
+core.SAVE = 60    -- between two writes of the file
+core.CONFIRM = 30 -- in which "yes" answers a question
+
+-- The retail worlds by their number. A private server gives another number: LandSandBoat, which most of them are made from, gives 0.
+local WORLDS = {
+    [2] = 'Undine', [4] = 'Bahamut', [5] = 'Shiva', [8] = 'Phoenix', [9] = 'Carbuncle', [10] = 'Fenrir', [11] = 'Sylph',
+    [12] = 'Valefor', [14] = 'Leviathan', [15] = 'Odin', [19] = 'Quetzalcoatl', [20] = 'Siren', [23] = 'Ragnarok', [26] = 'Cerberus',
+    [28] = 'Bismarck', [30] = 'Lakshmi', [31] = 'Asura',
+}
+
+-- What the game says that something is. It has other numbers for players, trusts and ships, and 0 for a slot not filled in yet.
+local KINDS = { [2] = 'npc', [34] = 'object', [16] = 'monster' }
+local KIND_NAMES = { npc = true, object = true, monster = true, mark = true }
+
+local FIGHTING = 1
+local DEAD = { [2] = true, [3] = true }
+
+local FIELDS = { 'kind', 'zone', 'id', 'name', 'x', 'y', 'z', 'map', 'model', 'time' }
+
+-- ------------------------------------------------------------------------------------------------ what to record
+
+-- The kind of an entity, or nil for one that is never recorded. The things that belong to a zone have places below 0x400 in the
+-- game's table, and an id made of the zone and that place. Players come after them, then trusts, pets and the like. So this one
+-- check keeps out all of these, and also what is left over from the zone before.
+local function kind_of(e, zone)
+    if e.index < 0x400 and e.id == 0x1000000 + zone * 0x1000 + e.index then
+        return KINDS[e.spawn_type]
+    end
+end
+
+local function has_position(e)
+    for _, axis in ipairs({ 'x', 'y', 'z' }) do
+        local n = e[axis]
+        if type(n) ~= 'number' or n ~= n or math.abs(n) > 100000 then return false end
+    end
+    return not (e.x == 0 and e.y == 0 and e.z == 0)
+end
+
+-- A function that says whether an NPC or object is on the list (wanted.lua).
+function core.matcher(wanted)
+    if type(wanted) ~= 'table' then error('it does not return a table', 0) end
+    local ids, names = {}, {}
+    for _, id in ipairs(wanted.ids or {}) do ids[id] = true end
+    for _, name in ipairs(wanted.names or {}) do names[name] = true end
+    for _, pattern in ipairs(wanted.patterns or {}) do (''):find(pattern) end -- an error if it is no pattern
+    return function(id, name)
+        if names[name] == nil then
+            names[name] = false
+            for _, pattern in ipairs(wanted.patterns or {}) do
+                if name:find(pattern) then names[name] = true end
+            end
+        end
+        return ids[id] or names[name]
+    end
+end
+
+-- ------------------------------------------------------------------------------------------------ lines of the file
+
+-- Text for one field: no tabs or line ends, and plain ASCII. The game's text can have other bytes; they become \xE3 and so on.
+local function clean(text)
+    return (text:gsub('\\', '\\\\'):gsub('%c', ' '):gsub('[\128-\255]', function(c) return ('\\x%02X'):format(c:byte()) end))
+end
+
+local function line_of(r)
+    return table.concat({ r.kind, r.zone, r.id, r.name, ('%.3f'):format(r.x), ('%.3f'):format(r.y), ('%.3f'):format(r.z),
+        r.map or '', r.model or '', r.time }, '\t')
+end
+
+-- A line as a record, or nil if it is damaged. The time stands last and always has the same length, so a line that was cut off
+-- anywhere is noticed.
+function core.parse(line)
+    local r, n = {}, 0
+    for value in (line .. '\t'):gmatch('([^\t]*)\t') do
+        n = n + 1
+        if FIELDS[n] then r[FIELDS[n]] = value end
+    end
+    if n ~= #FIELDS or not KIND_NAMES[r.kind] or not r.time:find('^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$') then return nil end
+    for _, field in ipairs({ 'x', 'y', 'z' }) do
+        if not r[field]:find('^%-?%d+%.%d+$') then return nil end
+        r[field] = tonumber(r[field])
+    end
+    for _, field in ipairs({ 'zone', 'id' }) do
+        if not r[field]:find('^%d+$') then return nil end
+        r[field] = tonumber(r[field])
+    end
+    r.map, r.model = tonumber(r.map), tonumber(r.model)
+    return r
+end
+
+-- ------------------------------------------------------------------------------------------------ the capture
+
+local Capture = {}
+Capture.__index = Capture
+
+-- `o` has: dir (the folder of the data, with a / at its end), loader (its name), slash (what stands before a command), and three
+-- functions: list(folder) gives the names of the files in it, make_dir(folder) makes it, say(line) writes a line to the chat. The tests also
+-- give it a version and a list of their own.
+function core.new(o)
+    local self = setmetatable({
+        dir = o.dir, loader = o.loader, version = o.version or core.VERSION, list = o.list, make_dir = o.make_dir, say = o.say,
+        typed = o.slash .. core.COMMAND,
+        seen = {},        -- by id: what is known about each thing in this session
+        session = 0,      -- how many positions are new in this session
+        why = 'the character is not in the game', -- why it does not record, nil while it does
+        clear_since = 0,  -- when the last cutscene or change of zone was over
+        next_scan = 0, next_save = 0,
+    }, Capture)
+    local fine, wants = pcall(function() return core.matcher(o.wanted or require('wanted')) end)
+    if not fine then
+        self.say('There is a mistake in wanted.lua, so only monsters are recorded: ' .. tostring(wants))
+    end
+    self.wants = fine and wants or core.matcher({})
+    self.make_dir(self.dir)
+    self:load()
+    return self
+end
+
+function Capture:new_file() return self.dir .. 'new.txt' end
+function Capture:archive() return self.dir .. 'archive/' end
+
+-- The files in the archive that are ours.
+function Capture:archived()
+    local paths = {}
+    for _, name in ipairs(self.list(self:archive()) or {}) do
+        if name:find('^' .. core.NAME .. '_.*%.txt$') then paths[#paths + 1] = self:archive() .. name end
+    end
+    return paths
+end
+
+-- Reads all files again: which spots are taken, and how much is not packed yet.
+function Capture:load()
+    self.spots = {}      -- by zone, then by id and name: a list of positions
+    self.pending = {}    -- lines that are not written yet
+    self.last_head = nil -- the head above the newest line
+    self.unpacked = 0
+    local damaged = 0
+    local function read(path)
+        local good = 0
+        local file = io.open(path, 'rb')
+        local text = file and file:read('*a') or ''
+        if file then file:close() end
+        for line in text:gmatch('[^\r\n]+') do
+            local r = core.parse(line)
+            if r then
+                self:claim(r)
+                good = good + 1
+            elseif line:sub(1, 1) ~= '#' then
+                damaged = damaged + 1
+            end
+        end
+        return good
+    end
+    for _, path in ipairs(self:archived()) do read(path) end
+    self.unpacked = read(self:new_file())
+    if damaged > 0 then
+        self.say(damaged .. ' damaged lines in the files were skipped. They stay in the files, and all others are fine.')
+    end
+end
+
+-- Takes the spot of a record. False if the same thing has one there already.
+function Capture:claim(r)
+    local zone = self.spots[r.zone] or {}
+    self.spots[r.zone] = zone
+    local key = r.id .. ' ' .. r.name
+    local spots = zone[key] or {}
+    zone[key] = spots
+    for _, s in ipairs(spots) do
+        if (s.x - r.x) ^ 2 + (s.y - r.y) ^ 2 + (s.z - r.z) ^ 2 <= core.SPOT ^ 2 then return false end
+    end
+    spots[#spots + 1] = { x = r.x, y = r.y, z = r.z }
+    return true
+end
+
+function Capture:head()
+    return table.concat({
+        '# format: ' .. core.FORMAT,
+        '# addon: ' .. core.NAME .. ' ' .. self.version,
+        '# loader: ' .. self.loader,
+        '# server: ' .. self.game.world .. ' ' .. WORLDS[self.game.world],
+        '# fields: ' .. table.concat(FIELDS, ', '),
+    }, '\n')
+end
+
+-- Stores a record, if its spot is free. It is written with the next save.
+function Capture:store(r)
+    r.name = clean(r.name)
+    if not self:claim(r) then return false end
+    r.time = os.date('!%Y-%m-%dT%H:%M:%SZ')
+    local head = self:head()
+    if head ~= self.last_head then
+        self.pending[#self.pending + 1] = head
+        self.last_head = head
+    end
+    self.pending[#self.pending + 1] = line_of(r)
+    self.unpacked = self.unpacked + 1
+    self.session = self.session + 1
+    return true
+end
+
+-- Adds the new lines to the end of the file. What is in the file already is never written again, so it cannot be lost here.
+function Capture:save()
+    if #self.pending == 0 then return true end
+    local file, problem = io.open(self:new_file(), 'a+b')
+    if file then
+        -- A line that was cut off, by a crash for example, must not swallow the next one.
+        local cut = file:seek('end') > 0 and file:seek('end', -1) and file:read(1) ~= '\n'
+        file:seek('end')
+        local written, why = file:write(cut and '\n' or '', table.concat(self.pending, '\n'), '\n')
+        local closed, why_not = file:close()
+        if written and closed then
+            self.pending, self.failed = {}, false
+            return true
+        end
+        problem = why or why_not
+    end
+    if not self.failed then
+        self.failed = true
+        self.say('It cannot write ' .. self:new_file() .. ' (' .. tostring(problem) .. '). It will try again.')
+    end
+    return false
+end
+
+-- ------------------------------------------------------------------------------------------------ looking at the game
+
+-- Whether a monster stands where it belongs. One that has fought may be on its way home, so once it was seen fighting, claimed,
+-- hurt or charmed, it is ignored until it was seen dead. Only then the next one with its id is a new one.
+local function is_idle(s, e, pet)
+    if e.hpp == 0 then
+        -- Without the status of a dead one this is a slot that is not filled in yet.
+        if DEAD[e.status] then s.chased, s.last = false, nil end
+        return false
+    end
+    if e.status == FIGHTING or e.claim ~= 0 or e.hpp < 100 or pet then s.chased = true end
+    return e.status == 0 and not s.chased
+end
+
+function Capture:look_at(now, e)
+    local kind = kind_of(e, self.game.zone)
+    if not kind or kind ~= 'monster' and not self.wants(e.id, e.name) then return end
+    local s = self.seen[e.id] or {}
+    self.seen[e.id] = s
+    local idle = kind ~= 'monster' or is_idle(s, e, self.game.pets[e.index])
+    if not e.visible or e.hpp == 0 and kind == 'monster' then return end
+    if not s.last or now - s.last > core.GONE then s.since, s.done = now, false end
+    s.last = now
+    if s.done or not idle or not has_position(e) or now - math.max(s.since, self.clear_since) < core.SETTLE then return end
+    s.done = true
+    self:store({ kind = kind, zone = self.game.zone, id = e.id, name = e.name, x = e.x, y = e.y, z = e.z,
+        map = self:map_of(e), model = e.model })
+end
+
+function Capture:map_of(e)
+    return self.game.map_of and self.game.map_of(e)
+end
+
+-- `game` is nil while the character is not in the game. Else it has: world (the number of the server), world_name (left out if the
+-- loader has none), zone, busy (in a cutscene), me (x, y, z, index), entities, pets (which places in the table are pets), and
+-- map_of(entity), if the loader can tell the map.
+function Capture:scan(now, game)
+    self.game = game
+    if not game then
+        self.why = 'the character is not in the game'
+        self:save()
+    elseif not WORLDS[game.world] or game.world_name and game.world_name ~= WORLDS[game.world] then
+        self.why = 'this is not surely a retail server'
+        if not self.told then
+            self.told = true
+            self.say('Nothing is recorded: ' .. self.why .. '.')
+        end
+    elseif game.busy then
+        self.why = 'a cutscene is running'
+    else
+        self.why = nil
+        for _, e in ipairs(game.entities) do self:look_at(now, e) end
+        return
+    end
+    self.clear_since = now
+end
+
+-- For every frame. `read` gives the game, see scan. An error must not come again with every frame, so the first one ends it.
+function Capture:tick(now, read)
+    if self.broken or now < self.next_scan then return end
+    self.next_scan = now + core.SCAN
+    local fine, problem = pcall(function()
+        self:scan(now, read())
+        if now >= self.next_save then
+            self.next_save = now + core.SAVE
+            self:save()
+        end
+    end)
+    if not fine then
+        self.broken, self.why = true, 'an error stopped it'
+        self.say('Stopped after an error: ' .. tostring(problem))
+    end
+end
+
+-- ------------------------------------------------------------------------------------------------ commands
+
+local commands = {}
+
+function commands.status(self)
+    self.say(self.why and 'Not recording: ' .. self.why .. '.' or 'Recording on ' .. WORLDS[self.game.world] .. '.')
+    local here = 0
+    for _, spots in pairs(self.game and self.spots[self.game.zone] or {}) do here = here + #spots end
+    self.say(('This zone: %d positions. This session: %d new ones. Not packed yet: %d.'):format(here, self.session, self.unpacked))
+end
+
+function commands.mark(self, _, ...)
+    local note = table.concat({ ... }, ' ')
+    if self.why then
+        self.say('Not marked: ' .. self.why .. '.')
+    elseif note == '' then
+        self.say('Say what is here: ' .. self.typed .. ' mark <note>')
+    else
+        local me = self.game.me
+        local new = self:store({ kind = 'mark', zone = self.game.zone, id = 0, name = note, x = me.x, y = me.y, z = me.z,
+            map = self:map_of(me) })
+        self.say(new and 'Marked where you stand: ' .. note or 'This mark is there already.')
+    end
+end
+
+-- The file moves as it is, so nothing can get lost on the way.
+function commands.pack(self)
+    if not self:save() then return end
+    if self.unpacked == 0 then
+        self.say('There is nothing to pack.')
+        return
+    end
+    self.make_dir(self:archive())
+    local path = self:archive() .. core.NAME .. os.date('!_%Y-%m-%d_%H%M%S') .. '.txt'
+    local moved, problem = os.rename(self:new_file(), path)
+    if not moved then
+        self.say('It cannot pack: ' .. tostring(problem))
+        return
+    end
+    local file = io.open(path, 'ab')
+    if file then
+        file:write('# end of file\n')
+        file:close()
+    end
+    self.say(('Packed %d positions. Attach this file to an issue on GitHub: %s'):format(self.unpacked, path))
+    self.unpacked, self.last_head = 0, nil
+end
+
+function commands.clear(self, now, what)
+    local all = what == 'all'
+    self.question = { all = all, till = now + core.CONFIRM }
+    self.say((all and 'This deletes all data, also the archive of what you packed.' or 'This deletes the data that is not packed yet.')
+        .. ' The same positions will then be recorded again, which leads to duplicates if you sent them already.')
+    self.say('If you are sure, type within ' .. core.CONFIRM .. ' seconds: ' .. self.typed .. ' yes')
+end
+
+function commands.yes(self, now)
+    local question = self.question
+    if not question or now > question.till then
+        self.say('There is no question to answer.')
+        return
+    end
+    local paths = question.all and self:archived() or {}
+    paths[#paths + 1] = self:new_file()
+    for _, path in ipairs(paths) do os.remove(path) end
+    self:load()
+    -- What is in sight may be recorded again. Who has fought stays ignored.
+    for _, s in pairs(self.seen) do s.last = nil end
+    self.say(question.all and 'All data is deleted.' or 'The data that was not packed is deleted.')
+end
+
+function commands.help(self)
+    self.say(self.typed .. ': whether it records, and how much')
+    self.say(self.typed .. ' mark <note>: records where you stand, with your note')
+    self.say(self.typed .. ' pack: makes a file of the new data for you to send, and starts a new one')
+    self.say(self.typed .. ' clear: deletes the data that is not packed. ' .. self.typed .. ' clear all: also the archive')
+end
+
+function Capture:command(now, words)
+    local name = (words[1] or 'status'):lower()
+    local run = commands[name]
+    if not run then
+        self.say('There is no command ' .. name .. '. See: ' .. self.typed .. ' help')
+        return
+    end
+    run(self, now, unpack(words, 2))
+    if name ~= 'clear' then self.question = nil end
+end
+
+return core
