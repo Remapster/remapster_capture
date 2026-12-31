@@ -1,0 +1,34 @@
+name: Send data
+description: Send us a file that you made with "rcap pack".
+title: "Data: "
+labels: [data]
+body:
+  - type: upload
+    id: file
+    attributes:
+      label: Your file
+      description: Type `//rcap pack` (Windower) or `/rcap pack` (Ashita). The chat says where the file is. Its name begins with `remapster_capture_` and ends with `.txt`. Please send it as it is.
+    validations:
+      required: true
+      accept: ".txt,.zip"
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything we should know?
+      description: For example where you were, or what looked odd. You can leave this empty.
+  - type: markdown
+    attributes:
+      # The same text is in README.md.
+      value: |
+        ### Terms for your data
+
+        Your data is yours. Do with it what you like, and share it with other projects too if you want.
+
+        If you send it to us through an issue, you allow Remapster to use and share it as we want. We credit you by your GitHub name. We take data only through issues.
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Terms
+      options:
+        - label: I agree to these terms, and I recorded this data myself on a retail server.
+          required: true

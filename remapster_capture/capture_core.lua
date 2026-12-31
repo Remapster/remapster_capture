@@ -132,6 +132,9 @@ function core.new(o)
     return self
 end
 
+-- A path as Windows shows it.
+local function on_windows(path) return (path:gsub('/', '\\')) end
+
 function Capture:new_file() return self.dir .. 'new.txt' end
 function Capture:archive() return self.dir .. 'archive/' end
 
@@ -232,7 +235,7 @@ function Capture:save()
     end
     if not self.failed then
         self.failed = true
-        self.say('It cannot write ' .. self:new_file() .. ' (' .. tostring(problem) .. '). It will try again.')
+        self.say('It cannot write ' .. on_windows(self:new_file()) .. ' (' .. tostring(problem) .. '). It will try again.')
     end
     return false
 end
@@ -355,7 +358,7 @@ function commands.pack(self)
         file:write('# end of file\n')
         file:close()
     end
-    self.say(('Packed %d positions. Attach this file to an issue on GitHub: %s'):format(self.unpacked, path))
+    self.say(('Packed %d positions. Attach this file to an issue on GitHub: %s'):format(self.unpacked, on_windows(path)))
     self.unpacked, self.last_head = 0, nil
 end
 

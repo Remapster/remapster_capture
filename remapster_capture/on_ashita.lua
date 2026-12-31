@@ -20,10 +20,10 @@ local FIXED_MODEL = 2 -- the type of what has one model, and not a face and clot
 local SHOWN, HIDDEN = 0x200, 0x4000
 
 local capture = core.new({
-    dir = AshitaCore:GetInstallPath() .. '/config/addons/' .. core.NAME .. '/',
+    dir = AshitaCore:GetInstallPath():gsub('[/\\]*$', '') .. '/config/addons/' .. core.NAME .. '/',
     loader = 'Ashita 4',
     slash = '/',
-    list = ashita.fs.get_directory,
+    list = function(folder) return ashita.fs.get_dir(folder, '.*', false) end, -- without a pattern it finds nothing
     make_dir = ashita.fs.create_directory,
     say = function(line) print(chat.header(core.NAME):append(chat.message(line))) end,
 })

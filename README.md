@@ -1,0 +1,93 @@
+# remapster_capture
+
+A small addon for FINAL FANTASY XI, for Windower 4 and Ashita v4. While you play, it writes down where NPCs, objects and idle monsters stand. We need these positions for the markers of [Remapster](https://github.com/Remapster), a map addon. If you want to help, send us your file.
+
+## What it records
+
+- NPCs and objects that are on the list in [`wanted.lua`](remapster_capture/wanted.lua), such as home points, waypoints, treasure chests and `???`. You can change the list.
+- All monsters that stand idle, notorious monsters too.
+- The place where you stand, with a note of yours, when you type `rcap mark <note>`. That is for things the game has no name for, such as a drop or a hidden passage.
+
+Each position has the zone, the id and name of the thing, its kind, the coordinates, the number of the map if the loader gives it, the model, and the time. The file also says which server you play on, such as Asura, and which addon version and loader you use. [FORMAT.md](FORMAT.md) shows it line by line. The files are plain text, so you can read them before you send them.
+
+## What it never does
+
+- It never records other players, trusts, pets or chat, nor the name of your character or account. A note that you type yourself is stored as you type it, so leave names out of it.
+- It never sends anything. It has no network code, and you send the file yourself if you want to.
+- It never acts in the game. It sends no packets, moves nothing, targets nothing, and draws nothing but lines in your chat.
+- It has no DLL. All of it is the few Lua files in the folder [`remapster_capture`](remapster_capture).
+
+## Where your files are
+
+| | Windower 4 | Ashita v4 |
+|---|---|---|
+| the new data | `addons\remapster_capture\data\new.txt` | `config\addons\remapster_capture\new.txt` |
+| what you packed | `addons\remapster_capture\data\archive` | `config\addons\remapster_capture\archive` |
+
+Keep the archive. The addon reads it to know what you have already, so that nothing is stored twice.
+
+## Install
+
+First download it: the green button "Code" on this page, then "Download ZIP". In the zip is a folder `remapster_capture` with the file `remapster_capture.lua` in it. That folder is the addon.
+
+Windower 4:
+
+1. Copy the folder into the folder `addons` of Windower.
+2. In the game, type `//lua load remapster_capture`
+3. To load it at each start, add the line `lua load remapster_capture` to `scripts\init.txt`.
+
+Ashita v4:
+
+1. Copy the folder into the folder `addons` of Ashita.
+2. In the game, type `/addon load remapster_capture`
+3. To load it at each start, add the line `/addon load remapster_capture` to `scripts\default.txt`.
+
+To update, copy the new folder over the old one. Your data stays.
+
+## Commands
+
+With Windower they begin with two slashes, as in `//rcap`. With Ashita it is one, as in `/rcap`.
+
+| command | what it does |
+|---|---|
+| `rcap` or `rcap status` | says whether it records, and if not, why. Counts the positions of this zone and this session |
+| `rcap mark <note>` | records the place where you stand, with your note |
+| `rcap pack` | makes a file for you to send, says where it is, and starts a new one |
+| `rcap clear` | deletes the data that is not packed yet |
+| `rcap clear all` | deletes that and the archive |
+| `rcap yes` | the answer to the question that both `clear` commands ask |
+| `rcap help` | lists the commands |
+
+After a `clear` the addon records the same positions again. If you sent them already, we get them twice.
+
+## Send your data
+
+1. Type `rcap pack`. The chat says where the file is.
+2. Open [a new issue here](../../issues/new/choose), take the form "Send data", and drop the file into it.
+
+### Terms for your data
+
+<!-- The same text is in .github/ISSUE_TEMPLATE/data.yml. -->
+Your data is yours. Do with it what you like, and share it with other projects too if you want.
+
+If you send it to us through an issue, you allow Remapster to use and share it as we want. We credit you by your GitHub name. We take data only through issues.
+
+## Good to know
+
+**Only on retail servers.** A private server can have things in other places, so there the addon records nothing and says so once. It goes by the number of the server that the game itself has, and with Ashita also by its name. Such a check cannot stop anyone who wants to get around it, as you can change this code. It is there against mistakes. For the same reason we do not call the data verified.
+
+**Monsters.** A monster may be on its way home after a chase. So once the addon has seen one fight, or claimed, hurt or charmed, it ignores that one until it has seen it dead. Going out of range and coming back does not count. If it dies out of your sight, it stays ignored until you load the addon again. Two things can still put a wrong place into the data. A monster that comes into sight on its way home, after a chase that you did not see, looks idle and is recorded. And when you load the addon again or restart the game, it has forgotten who was in a fight.
+
+**Things that walk.** The addon stores one position each time one appears, not a trail. It counts as appearing again after a minute out of sight. A position closer than 1 yalm to one that you have already is not stored again.
+
+**What it leaves out.** Monsters and NPCs that the game adds to a zone for a while have places in its memory like those of pets, so they are left out. The same goes for some places that exist many times at once, such as those of Odyssey.
+
+**It is easy on the game.** It looks twice a second and writes a file at most once a minute. If the game crashes, you lose that last minute at most.
+
+**If you had the old `remapster_capture`,** our own recorder before this one: its files in `data\captures` and `data\settings.xml` stay as they are. This version does not read them.
+
+## For developers
+
+`capture_core.lua` decides everything, and `on_windower.lua` and `on_ashita.lua` read the game. The tests need only Lua: `lua5.1 tests/run.lua` or `luajit tests/run.lua`.
+
+The code is under the [Apache License 2.0](LICENSE). This project is not made or approved by Square Enix. FINAL FANTASY XI is a trademark of Square Enix.
