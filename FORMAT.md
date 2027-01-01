@@ -4,7 +4,7 @@ A text file in ASCII, one record per line, with tabs between the fields. Lines e
 
 ```
 # format: remapster-capture/2
-# addon: remapster_capture 2.1.0
+# addon: remapster_capture 2.2.0
 # loader: Windower 4
 # server: 31 Asura
 # fields: kind, zone, id, name, x, y, z, map, model, time

@@ -14,8 +14,28 @@ Each position has the zone, the id and name of the thing, its kind, the coordina
 
 - It never records other players, trusts, pets or chat, nor the name of your character or account. A note that you type yourself is stored as you type it, so leave names out of it.
 - It never sends anything. It has no network code, and you send the file yourself if you want to.
-- It never acts in the game. It sends no packets, moves nothing, targets nothing, and draws nothing but lines in your chat.
+- It never acts in the game. It sends no packets, moves nothing and targets nothing. All you see of it is lines in your chat and, if you turn it on, one small box.
 - It has no DLL. All of it is the few Lua files in the folder [`remapster_capture`](remapster_capture).
+
+## What is still missing
+
+Type `rcap missing`, and a small box shows what we still need from the zone you are in: how many things are on the list, how many of them you have recorded, and the names of the others. What you walk past goes from the list. When you have everything, the box goes away and the chat says so.
+
+```
+Bastok Mines: 1 of 7 recorded. Still missing:
+Home Point #1
+Home Point #3
+Survival Guide
+Auction Counter
+Synergy Furnace (2)
+//rcap missing hides this
+```
+
+Drag it with the mouse to where you want it. Typing `rcap missing` again hides it. The addon remembers both, and starts without the box until you turn it on. The box is not there while the addon does not record, in cutscenes, while you change the zone, and in zones where nothing is on the list.
+
+The list has only what stands in one place, what everybody can see, and what we know to be there, so you can finish it. Chests, gathering points and `???` are not on it, as they move. Monsters are not either. They are all recorded just the same when you see them, and we need them too. If you find a home point that is not on the list, all the better.
+
+Someone else may have sent us the same things already. That is fine: we take a position only when several players agree on it.
 
 ## Where your files are
 
@@ -24,7 +44,7 @@ Each position has the zone, the id and name of the thing, its kind, the coordina
 | the new data | `addons\remapster_capture\data\new.txt` | `config\addons\remapster_capture\new.txt` |
 | what you packed | `addons\remapster_capture\data\archive` | `config\addons\remapster_capture\archive` |
 
-Keep the archive. The addon reads it to know what you have already, so that nothing is stored twice.
+The file `settings.txt` next to `new.txt` says whether the box is on and where it is. Keep the archive. The addon reads it to know what you have already, so that nothing is stored twice.
 
 ## Install
 
@@ -46,7 +66,7 @@ To update, copy the new folder over the old one. Your data stays. If you changed
 
 ## Commands
 
-The addon records from the moment you load it. It says so in one line in the chat after each load and each login, such as `Recording on Asura. //rcap off stops it.` If it does not record, that line says why.
+The addon records from the moment you load it. It says so in one line in the chat after each load and each login, such as `Recording on Asura. //rcap off stops it, //rcap missing shows what is still missing here.` If it does not record, that line says why.
 
 With Windower the commands begin with two slashes, as in `//rcap`. With Ashita it is one, as in `/rcap`.
 
@@ -55,6 +75,7 @@ With Windower the commands begin with two slashes, as in `//rcap`. With Ashita i
 | `rcap` or `rcap status` | says whether it records, and if not, why. Counts the positions of this zone and this session |
 | `rcap off` | stops recording |
 | `rcap on` | starts it again |
+| `rcap missing` | shows or hides the box with what is still missing |
 | `rcap mark <note>` | records the place where you stand, with your note |
 | `rcap pack` | makes a file for you to send, says where it is, and starts a new one |
 | `rcap clear` | deletes the data that is not packed yet |
@@ -88,7 +109,7 @@ If you send it to us through an issue, you allow Remapster to use and share it a
 
 **What it leaves out.** Monsters and NPCs that the game adds to a zone for a while have places in its memory like those of pets, so they are left out. The same goes for some places that exist many times at once, such as those of Odyssey.
 
-**It is easy on the game.** It looks twice a second. It writes once a minute if there is something new, and also when you change the zone, log out or pack. If the game crashes, you lose the last minute at most.
+**It is easy on the game.** It looks twice a second, and the box is drawn by the loader. It writes once a minute if there is something new, and also when you change the zone, log out or pack. If the game crashes, you lose the last minute at most.
 
 **Two games at once.** Two characters on one computer can use the same folder. The addon looks at what the other one has written, so most things are stored once. Now and then one can be in the file twice.
 
@@ -96,6 +117,6 @@ If you send it to us through an issue, you allow Remapster to use and share it a
 
 ## For developers
 
-`capture_core.lua` decides everything, and `on_windower.lua` and `on_ashita.lua` read the game. The tests need only Lua: `lua5.1 tests/run.lua` or `luajit tests/run.lua`.
+`capture_core.lua` decides everything, `missing.lua` is the list of what we need, made by [a script in Remapster](https://github.com/Remapster/Remapster/blob/master/tools/gatherers/missing.py), and `on_windower.lua` and `on_ashita.lua` read the game. The tests need only Lua: `lua5.1 tests/run.lua` or `luajit tests/run.lua`.
 
 The code is under the [Apache License 2.0](LICENSE). This project is not made or approved by Square Enix. FINAL FANTASY XI is a trademark of Square Enix.
