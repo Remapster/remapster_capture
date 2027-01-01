@@ -1,5 +1,6 @@
 -- The part for Windower 4: hands the core what the game shows. It only reads.
 
+local texts = require('texts')
 local core = require('capture_core')
 
 _addon.name = core.NAME
@@ -49,6 +50,25 @@ local function read_game()
     }
 end
 
-windower.register_event('prerender', function() capture:tick(os.clock(), read_game) end)
+local box = texts.new('', { bg = { alpha = 160 }, padding = 4, text = { stroke = { width = 1 } } })
+texts.register_event(box, 'drag', function(_, x, y) capture:move(x, y) end)
+
+local drawn
+local function draw()
+    if capture.box == drawn then return end
+    drawn = capture.box
+    box:visible(drawn ~= nil)
+    if not drawn then return end
+    local screen = windower.get_windower_settings()
+    local x, y, size = capture:place(screen.ui_x_res, screen.ui_y_res)
+    box:pos(x, y)
+    box:size(size)
+    box:text(drawn)
+end
+
+windower.register_event('prerender', function()
+    capture:tick(os.clock(), read_game)
+    draw()
+end)
 windower.register_event('addon command', function(...) capture:command(os.clock(), { ... }) end)
 windower.register_event('unload', function() capture:save() end)

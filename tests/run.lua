@@ -56,7 +56,7 @@ end
 local WANTED = { names = { 'Home Point #1', '???' }, patterns = { '^Waypoint' }, ids = { id_of(77) } }
 
 -- A capture in a folder of its own, with a clock and a game that the test moves on.
-local function start(dir, wanted)
+local function start(dir, wanted, missing)
     if not dir then
         dir = os.tmpname()
         os.remove(dir)
@@ -66,7 +66,7 @@ local function start(dir, wanted)
     local t = { dir = dir, said = {}, now = 0 }
     t.game = { world = 31, zone = ZONE, me = { x = 1, y = 2, z = 3 }, pets = {}, entities = {} }
     t.capture = core.new({
-        dir = dir, loader = 'Test', slash = '/x/', version = '9.9', wanted = wanted or WANTED,
+        dir = dir, loader = 'Test', slash = '/x/', version = '9.9', wanted = wanted or WANTED, missing = missing or {},
         list = list,
         make_dir = function(path) os.execute('mkdir -p "' .. path .. '"') end,
         say = function(line) t.said[#t.said + 1] = line end,
@@ -425,6 +425,164 @@ test('off holds for another character, and is over with the next load', function
     local again = start(t.dir)
     again.play(5, { monster(5) })
     eq(#again.records(), 1)
+end)
+
+-- ------------------------------------------------------------------------------------------------ what is missing
+
+local MISSING = {
+    [ZONE] = { zone = 'West Ronfaure', { 'Home Point #1', 1 }, { 'Waypoint', 3 } },
+    [101] = { zone = 'East Ronfaure', { 'Home Point #1', 1 } },
+}
+local HINT = '\n/x/rcap missing hides this'
+
+local function with_list(dir, missing) return start(dir, nil, missing or MISSING) end
+
+test('the box says what is missing, and what is recorded goes from it', function()
+    local t = with_list()
+    t.play(1, {})
+    eq(t.capture.box, 'West Ronfaure: 0 of 4 recorded. Still missing:\nHome Point #1\nWaypoint (3)' .. HINT)
+    t.play(5, { npc(1, 'Home Point #1'), npc(2, 'Waypoint', { x = 50 }) })
+    eq(t.capture.box, 'West Ronfaure: 2 of 4 recorded. Still missing:\nWaypoint (2)' .. HINT)
+    t.command('pack')
+    t = with_list(t.dir)
+    t.play(1, {})
+    eq(t.capture.box, 'West Ronfaure: 2 of 4 recorded. Still missing:\nWaypoint (2)' .. HINT, 'from the archive')
+end)
+
+test('a complete zone has no box, and it is said once', function()
+    local t = with_list()
+    t.play(5, { npc(1, 'Home Point #1'), npc(2, 'Waypoint', { x = 50 }), npc(3, 'Waypoint', { x = 60 }) })
+    eq(t.heard('West Ronfaure'), 0)
+    t.play(5, { npc(4, 'Waypoint', { x = 70 }), npc(5, 'Waypoint', { x = 80 }) })
+    eq(t.capture.box, nil)
+    eq(t.heard('You have recorded everything on the list for West Ronfaure. /x/rcap pack makes the file to send.'), 1)
+    t.game.zone = 101
+    t.play(5, {})
+    eq(t.capture.box, 'East Ronfaure: 0 of 1 recorded. Still missing:\nHome Point #1' .. HINT)
+    t.game.zone = ZONE
+    t.play(5, {})
+    eq(t.capture.box, nil)
+    eq(t.heard('You have recorded everything'), 1, 'once')
+    t.game.zone = 102
+    t.play(5, {})
+    eq(t.capture.box, nil, 'nothing is known of this zone')
+end)
+
+test('after an update of the game the same thing with another id counts once', function()
+    local t = with_list()
+    t.play(5, { npc(2, 'Waypoint') })
+    t.play(5, { npc(3, 'Waypoint') })
+    eq(t.capture.box:match('%d of %d'), '1 of 4')
+    t.play(5, { npc(3, 'Waypoint', { x = 50 }) })
+    eq(t.capture.box:match('%d of %d'), '1 of 4', 'one that has moved')
+    t.play(5, { npc(1, 'Waypoint #9'), npc(1, 'Somebody') })
+    t.command('mark', 'Home', 'Point', '#1')
+    t.play(1)
+    eq(t.capture.box:match('%d of %d'), '1 of 4', 'other names, and a mark')
+end)
+
+test('a long list is cut, and a name that is not wanted is not on it', function()
+    local list = { zone = 'X', { 'Nobody', 1 }, { 'Home Point #1', 1 } }
+    for i = 1, 5 do list[#list + 1] = { ' Waypoint ' .. i, 1 } end
+    local t = with_list(nil, { [ZONE] = list })
+    t.capture.wants = function(_, name) return name ~= 'Nobody' end
+    t.play(1, {})
+    eq(t.capture.box, 'X: 0 of 6 recorded. Still missing:\nHome Point #1\nWaypoint 1\nWaypoint 2\nWaypoint 3\nWaypoint 4\nWaypoint 5' .. HINT)
+    list[#list + 1] = { 'Waypoint 6', 3 }
+    t = with_list(nil, { [ZONE] = list })
+    t.capture.wants = function(_, name) return name ~= 'Nobody' end
+    t.play(1, {})
+    eq(t.capture.box, 'X: 0 of 9 recorded. Still missing:\nHome Point #1\nWaypoint 1\nWaypoint 2\nWaypoint 3\nWaypoint 4\nand 4 more' .. HINT)
+end)
+
+test('there is no box while it does not record', function()
+    local t = with_list()
+    local function box() t.play(1) return t.capture.box ~= nil end
+    eq(box(), true)
+    t.game.busy = true
+    eq(box(), false, 'cutscene')
+    t.game.busy = false
+    eq(box(), true)
+    local game = t.game
+    t.game = nil
+    eq(box(), false, 'zoning')
+    t.game = game
+    t.command('off')
+    eq(t.capture.box, nil, 'off')
+    eq(box(), false, 'off')
+    t.command('on')
+    eq(t.capture.box ~= nil, true, 'on')
+    t.game.world = 0
+    eq(box(), false, 'not retail')
+    t.game.world = 31
+    eq(box(), true)
+    t.capture:tick(t.now + 1, function() error('no game') end)
+    eq(t.capture.box, nil, 'after an error')
+end)
+
+test('missing switches the box, and that and its place are kept', function()
+    local t = with_list()
+    t.play(1, {})
+    t.command('missing')
+    eq(t.capture.box, nil)
+    eq(t.said[#t.said], 'The box with what is missing in your zone is off. /x/rcap missing shows it again.')
+    t.capture:save()
+    t = with_list(t.dir)
+    t.play(5, { npc(1, 'Home Point #1'), npc(4, 'Waypoint', { x = 70 }), npc(5, 'Waypoint', { x = 80 }), npc(6, 'Waypoint', { x = 90 }) })
+    eq(t.capture.box, nil, 'after a load')
+    eq(t.heard('You have recorded everything'), 0)
+    t.command('missing')
+    eq(t.said[#t.said], 'The box with what is missing in your zone is on. In this zone you have recorded everything on the list.')
+    t.game.zone = 102
+    t.play(1, {})
+    t.command('missing')
+    t.command('missing')
+    eq(t.said[#t.said], 'The box with what is missing in your zone is on. In this zone nothing is on the list.')
+    t.capture:move(300, 200.4)
+    t.capture:save()
+    t.command('off')
+    t.command('missing')
+    t.command('missing')
+    eq(t.said[#t.said], 'Not recording: you turned it off. /x/rcap on starts it.')
+    t = with_list(t.dir)
+    t.game.zone = 101
+    t.play(1, {})
+    eq(t.capture.box ~= nil, true, 'on again')
+    eq(table.concat({ t.capture:place(1920, 1080) }, ' '), '300 200 12')
+end)
+
+test('the box fits the screen', function()
+    local t = with_list()
+    eq(table.concat({ t.capture:place(1280, 720) }, ' '), '25 144 10')
+    eq(table.concat({ t.capture:place(3840, 2160) }, ' '), '76 432 24')
+    t.capture:move(3000, 1000)
+    eq(table.concat({ t.capture:place(3840, 2160) }, ' '), '3000 1000 24')
+    eq(table.concat({ t.capture:place(1920, 1080) }, ' '), '38 216 12', 'it would be off the screen')
+    t.capture:move(-30, 20)
+    eq(table.concat({ t.capture:place(1920, 1080) }, ' '), '0 20 12', 'a little over the edge')
+end)
+
+test('a damaged settings.txt does no harm', function()
+    local t = with_list()
+    local file = io.open(t.dir .. 'settings.txt', 'wb')
+    file:write('x = abc\ny = 5\n\0\n= = =')
+    file:close()
+    t = with_list(t.dir)
+    t.play(1, {})
+    eq(t.capture.box ~= nil, true)
+    eq(table.concat({ t.capture:place(1920, 1080) }, ' '), '38 216 12')
+end)
+
+test('the list in the addon has only what is recorded, and the names of zones', function()
+    local wants, things = core.matcher(require('wanted'), error), 0
+    for zone, list in pairs(require('missing')) do
+        eq(type(zone) .. type(list.zone), 'numberstring')
+        for _, thing in ipairs(list) do
+            eq(wants(0, thing[1]), true, thing[1])
+            things = things + thing[2]
+        end
+    end
+    eq(things > 100, true)
 end)
 
 -- ------------------------------------------------------------------------------------------------ marks

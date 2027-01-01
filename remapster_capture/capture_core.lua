@@ -1,13 +1,13 @@
 -- Everything that remapster_capture decides: what is recorded, when, and how the files look. It asks nothing of the game itself.
 -- on_windower.lua and on_ashita.lua read the game and hand over what they see.
 --
--- No network, no packets. The only files it touches are new.txt and the folder archive, in the folder it is given.
+-- No network, no packets. The only files it touches are new.txt, settings.txt and the folder archive, in the folder it is given.
 
 local core = {}
 
 core.NAME = 'remapster_capture'
 core.COMMAND = 'rcap'
-core.VERSION = '2.1.0'
+core.VERSION = '2.2.0'
 core.FORMAT = 'remapster-capture/2' -- FORMAT.md describes it
 
 -- All in seconds, but the first.
@@ -17,6 +17,7 @@ core.SETTLE = 2   -- something has to be in sight this long before its position 
 core.GONE = 60    -- out of sight this long, it counts as appearing anew
 core.SAVE = 60    -- between two writes of the file
 core.CONFIRM = 30 -- in which "yes" answers a question
+core.LINES = 6    -- and this is how many lines of names the box has at most
 
 -- The retail worlds by their number. A private server gives another number: LandSandBoat, which most of them are made from, gives 0.
 local WORLDS = {
@@ -128,7 +129,7 @@ Capture.__index = Capture
 
 -- `o` has: dir (the folder of the data, with a / at its end), loader (its name), slash (what stands before a command), and three
 -- functions: list(folder) gives the names of the files in it, make_dir(folder) makes it, say(line) writes a line to the chat. The tests also
--- give it a version and a list of their own.
+-- give it a version and lists of their own.
 function core.new(o)
     local self = setmetatable({
         dir = o.dir, loader = o.loader, version = o.version or core.VERSION, list = o.list, make_dir = o.make_dir, say = o.say,
@@ -144,7 +145,9 @@ function core.new(o)
         self.say('There is a mistake in wanted.lua, so only monsters are recorded: ' .. tostring(wants))
     end
     self.wants = fine and wants or core.matcher({})
+    self.lists = o.missing or require('missing')
     self.make_dir(self.dir)
+    self:load_settings()
     self:load()
     return self
 end
@@ -185,6 +188,7 @@ function Capture:load()
     self.pending = {} -- records that are not written yet
     self.size = 0     -- how much of new.txt is known
     self.unpacked = 0 -- how many records are in it
+    self.progress = nil
     local damaged = 0
     for _, path in ipairs(self:archived()) do
         local file = io.open(path, 'rb')
@@ -236,6 +240,7 @@ function Capture:claim(r)
         if near(s, r) then return false end
     end
     spots[#spots + 1] = { x = r.x, y = r.y, z = r.z }
+    self.progress = nil
     return true
 end
 
@@ -285,6 +290,7 @@ end
 
 -- Adds the new records to the end of new.txt. What is in the file already is never written again, so it cannot be lost here.
 function Capture:save()
+    self:save_settings()
     self:catch_up()
     if #self.pending == 0 then return true end
     local lines, head = {}, self.last_head
@@ -306,6 +312,105 @@ function Capture:save()
     self.size, self.unpacked = self.size + added, self.unpacked + #self.pending
     self.last_head, self.pending, self.failed = head, {}, false
     return true
+end
+
+-- ------------------------------------------------------------------------------------------------ the box with what is missing
+
+-- `box` is its text, or nil while there is none. The loaders draw it.
+
+function Capture:load_settings()
+    self.settings = { missing = 'on' } -- and x and y, once it was moved
+    local file = io.open(self.dir .. 'settings.txt', 'rb')
+    if not file then return end
+    for name, value in (file:read('*a') or ''):gmatch('(%l+) = (%w+)') do self.settings[name] = tonumber(value) or value end
+    file:close()
+end
+
+function Capture:save_settings()
+    if not self.changed then return end
+    self.changed = false
+    local file = io.open(self.dir .. 'settings.txt', 'wb')
+    if not file then return end
+    for name, value in pairs(self.settings) do file:write(name, ' = ', value, '\n') end
+    file:close()
+end
+
+function Capture:move(x, y)
+    self.settings.x, self.settings.y = math.max(0, math.floor(x)), math.max(0, math.floor(y))
+    self.changed = true
+end
+
+-- Where the box goes on a screen of this size, and the size of its letters. In the places it has at first, at the left and above
+-- the middle, the game itself shows nothing.
+function Capture:place(width, height)
+    local x, y, size = tonumber(self.settings.x), tonumber(self.settings.y), math.max(10, math.floor(height / 90))
+    if not x or not y or x > width - 5 * size or y > height - 2 * size then
+        x, y = math.floor(width / 50), math.floor(height / 5)
+    end
+    return x, y, size
+end
+
+-- How many things with each name are recorded in a zone. What stands where another one of the same name does is that one: an update
+-- of the game gives things other ids.
+function Capture:recorded(zone)
+    local places = {}
+    for key, spots in pairs(self.spots[zone] or {}) do
+        local id, name = key:match('^(%d+) (.*)$')
+        local others, new = places[name] or {}, id ~= '0' -- 0 is a mark
+        places[name] = others
+        for _, other in ipairs(others) do new = new and not near(other, spots[1]) end
+        if new then others[#others + 1] = spots[1] end
+    end
+    return places
+end
+
+-- What is on the list for this zone (missing.lua), or nil: how many, how many of them are recorded, and lines with the names of
+-- the others. The list goes by names, and not by ids, which change with updates of the game.
+function Capture:look_up(zone)
+    local list = self.lists[zone]
+    if not list then return nil end
+    local p = { zone = zone, name = list.zone, all = 0, done = 0, lines = {}, left = {} }
+    local recorded = self:recorded(zone)
+    for _, thing in ipairs(list) do
+        local name, many = thing[1], thing[2]
+        if self.wants(0, name) then
+            local left = math.max(0, many - #(recorded[name] or {}))
+            p.all, p.done = p.all + many, p.done + many - left
+            if left > 0 then
+                p.lines[#p.lines + 1] = name:gsub('^ ', '') .. (many > 1 and ' (' .. left .. ')' or '')
+                p.left[#p.left + 1] = left
+            end
+        end
+    end
+    return p.all > 0 and p or nil
+end
+
+function Capture:fill_box()
+    self.box = nil
+    if self.why or self.settings.missing ~= 'on' then return end
+    local zone, before = self.game.zone, self.last
+    if not self.progress or self.progress.zone ~= zone then
+        self.progress = self:look_up(zone) or { zone = zone, all = 0, done = 0 }
+    end
+    local p = self.progress
+    self.last = p
+    if p.done == p.all then
+        if before and before.zone == zone and before.done < before.all then
+            self.say(('You have recorded everything on the list for %s. %s pack makes the file to send.'):format(p.name, self.typed))
+        end
+        return
+    end
+    if not p.text then
+        local lines, more = { ('%s: %d of %d recorded. Still missing:'):format(p.name, p.done, p.all) }, 0
+        local shown = #p.lines <= core.LINES and #p.lines or core.LINES - 1
+        for i, line in ipairs(p.lines) do
+            if i <= shown then lines[#lines + 1] = line else more = more + p.left[i] end
+        end
+        if more > 0 then lines[#lines + 1] = 'and ' .. more .. ' more' end
+        lines[#lines + 1] = self.typed .. ' missing hides this'
+        p.text = table.concat(lines, '\n')
+    end
+    self.box = p.text
 end
 
 -- ------------------------------------------------------------------------------------------------ looking at the game
@@ -362,7 +467,7 @@ end
 -- not sure of it), zone, busy (in a cutscene), me (x, y, z, index), entities, pets (which places in the table are pets), and
 -- map_of(entity), if the loader can tell the map. `logged_out` tells the title screen from a change of zone, as both have no game.
 function Capture:scan(now, game, logged_out)
-    self.game = game
+    self.game, self.box = game, nil
     self.why = self:reason()
     -- Nothing is stored until SETTLE is over after this. But it still looks, as a fight counts also in a cutscene or while it is off.
     if self.why then self.clear_since = now end
@@ -377,6 +482,7 @@ function Capture:scan(now, game, logged_out)
         self:say_whether()
     end
     for _, e in ipairs(game.entities) do self:look_at(now, e) end
+    self:fill_box()
 end
 
 -- For every frame. `read` gives the game, see scan. An error must not come again with every frame, so the first one ends it.
@@ -391,7 +497,7 @@ function Capture:tick(now, read)
         end
     end)
     if not fine then
-        self.broken = true
+        self.broken, self.box = true, nil
         self.why = self:reason()
         self.say('Stopped after an error: ' .. tostring(problem))
     end
@@ -409,16 +515,33 @@ function commands.status(self)
 end
 
 -- This is not saved: each load starts with recording.
-function commands.off(self)
-    self.off = true
+function Capture:switch(off)
+    self.off = off
     self.why = self:reason()
+    self:fill_box()
     self:say_whether()
 end
 
+function commands.off(self)
+    self:switch(true)
+end
+
 function commands.on(self)
-    self.off = false
-    self.why = self:reason()
-    self:say_whether()
+    self:switch(false)
+end
+
+function commands.missing(self)
+    self.settings.missing = self.settings.missing == 'on' and 'off' or 'on'
+    self.changed = true
+    self:fill_box()
+    if self.settings.missing == 'off' then
+        self.say('The box with what is missing in your zone is off. ' .. self.typed .. ' missing shows it again.')
+        return
+    end
+    self.say('The box with what is missing in your zone is on.'
+        .. (self.why and ' It shows once the addon records.' or self.box and '' or self.progress.all > 0
+            and ' In this zone you have recorded everything on the list.' or ' In this zone nothing is on the list.'))
+    if self.why then self:say_whether() end
 end
 
 function commands.mark(self, _, ...)
@@ -493,6 +616,7 @@ end
 function commands.help(self)
     self.say(self.typed .. ': whether it records, and how much')
     self.say(self.typed .. ' off: stops recording, until you load the addon again or type ' .. self.typed .. ' on')
+    self.say(self.typed .. ' missing: shows or hides the box with what is missing in your zone')
     self.say(self.typed .. ' mark <note>: records where you stand, with your note')
     self.say(self.typed .. ' pack: makes a file of the new data for you to send, and starts a new one')
     self.say(self.typed .. ' clear: deletes the data that is not packed. ' .. self.typed .. ' clear all: also the archive')
