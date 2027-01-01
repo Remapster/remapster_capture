@@ -64,7 +64,7 @@ local function start(dir, wanted)
         dir = dir .. '/'
     end
     local t = { dir = dir, said = {}, now = 0 }
-    t.game = { world = 31, world_name = 'Asura', zone = ZONE, me = { x = 1, y = 2, z = 3 }, pets = {}, entities = {} }
+    t.game = { world = 31, zone = ZONE, me = { x = 1, y = 2, z = 3 }, pets = {}, entities = {} }
     t.capture = core.new({
         dir = dir, loader = 'Test', slash = '/x/', version = '9.9', wanted = wanted or WANTED,
         list = list,
@@ -77,7 +77,7 @@ local function start(dir, wanted)
         local stop = t.now + seconds
         while t.now < stop do
             t.now = t.now + 0.5
-            t.capture:tick(t.now, function() return t.game end)
+            t.capture:tick(t.now, function() return t.game, t.title end)
         end
     end
     function t.command(...) t.capture:command(t.now, { ... }) end
@@ -302,29 +302,29 @@ end)
 -- ------------------------------------------------------------------------------------------------ retail only
 
 test('nothing is recorded when the server is not surely a retail one, and it is said once', function()
-    for _, sign in ipairs({ {}, { world = 0 }, { world = 100, world_name = 'Asura' }, { world = 31, world_name = 'LandSandBoat' },
-        { world = 0, world_name = 'Asura' }, { world_name = 'Asura' }, { world = 31, world_name = '' } }) do
+    for _, world in ipairs({ 'none', 0, 100, 127, -96 }) do
         local t = start()
-        t.game.world, t.game.world_name = sign.world, sign.world_name
-        t.play(200, { monster(5), npc(1, 'Home Point #1') })
+        t.game.world = tonumber(world)
+        t.play(100, { monster(5), npc(1, 'Home Point #1') })
         t.command('mark', 'a note')
-        t.capture:save()
-        eq(read(t.dir .. 'new.txt'), nil, 'file')
-        eq(t.heard('Nothing is recorded'), 1, 'said')
+        eq(#t.records(), 0, 'stored on ' .. world)
+        eq(t.heard('Not recording: this is not surely a retail server.'), 1, 'said')
     end
 end)
 
-test('a loader that has no name of the world can leave it out', function()
-    local t = start()
-    t.game.world_name = nil
-    t.play(5, { monster(5) })
-    eq(#t.records(), 1)
+test('the lobby has other numbers for the worlds, and there the name has to fit too', function()
+    eq(core.world_of_lobby(127, 'Asura'), 31)
+    eq(core.world_of_lobby(100, 'Bahamut'), 4)
+    for _, lobby in ipairs({ { 31, 'Asura' }, { 0, 'Asura' }, { 0, 'LandSandBoat' }, { 0, '' }, { 96, '' }, { 127, 'Bahamut' },
+        { 127, 'LandSandBoat' }, { 127, '' }, { 127 }, { nil, 'Asura' }, {} }) do
+        eq(core.world_of_lobby(lobby[1], lobby[2]), nil, tostring(lobby[1]) .. ' ' .. tostring(lobby[2]))
+    end
 end)
 
 test('the head of the file says format, addon, loader and server, and a change of server is written down', function()
     local t = start()
     t.play(5, { monster(5) })
-    t.game.world, t.game.world_name = 28, 'Bismarck'
+    t.game.world = 28
     t.play(5, { monster(6) })
     t.records()
     local text = read(t.dir .. 'new.txt')
@@ -333,6 +333,98 @@ test('the head of the file says format, addon, loader and server, and a change o
     eq(text:find('# loader: Test\n', 1, true) ~= nil, true, 'loader')
     local first, second = text:find('# server: 31 Asura\n', 1, true), text:find('# server: 28 Bismarck\n', 1, true)
     eq(first and second and first < second, true, 'servers')
+end)
+
+-- ------------------------------------------------------------------------------------------------ the first line, off and on
+
+test('it says once for each load or login that it records, not for each zone', function()
+    local t = start()
+    local function recording() return t.heard('Recording on Asura. /x/rcap off stops it.') end
+    local game = t.game
+    t.game, t.title = nil, true
+    t.play(5)
+    eq(#t.said, 0, 'at the title')
+    t.game, t.title = game, nil
+    t.game.busy = true
+    t.play(5)
+    eq(#t.said, 0, 'in a cutscene')
+    t.game.busy = false
+    t.play(5)
+    eq(recording(), 1, 'logged in')
+    for zone = 101, 103 do
+        t.game = nil
+        t.play(5)
+        t.game = game
+        t.game.zone = zone
+        t.play(5)
+    end
+    eq(recording(), 1, 'other zones')
+    t.game, t.title = nil, true
+    t.play(5)
+    t.game, t.title = game, nil
+    t.play(5)
+    eq(recording(), 2, 'logged in again')
+    eq(#t.said, 2, 'nothing else')
+end)
+
+test('without a retail server it says only that', function()
+    local t = start()
+    t.game.world = 0
+    t.play(100, { monster(5) })
+    eq(#t.said, 1)
+    eq(t.said[1], 'Not recording: this is not surely a retail server.')
+    t.command('on')
+    eq(t.said[2], t.said[1], 'on does not help')
+    t.command('off')
+    eq(t.said[3], t.said[1], 'off')
+end)
+
+test('off stores nothing, on starts again', function()
+    local t = start()
+    local off = 'Not recording: you turned it off. /x/rcap on starts it.'
+    t.play(5, { monster(5) })
+    t.command('off')
+    eq(t.said[#t.said], off)
+    t.command('mark', 'a note')
+    eq(t.said[#t.said], 'Not marked: you turned it off. /x/rcap on starts it.')
+    t.play(100, { monster(6), npc(1, 'Home Point #1') })
+    eq(#t.records(), 1, 'while off')
+    t.command('status')
+    eq(t.heard(off), 2)
+    t.command('pack')
+    eq(t.heard('Packed 1 positions'), 1)
+    t.command('on')
+    eq(t.said[#t.said], 'Recording on Asura. /x/rcap off stops it.')
+    t.play(5)
+    eq(#t.records(), 2, 'on again')
+end)
+
+test('a fight while it is off counts', function()
+    local t = start()
+    t.play(1, {})
+    t.command('off')
+    t.play(5, { monster(5, { status = 1, claim = 1, hpp = 50 }), monster(6) })
+    t.play(5, { monster(5), monster(6) })
+    t.command('on')
+    t.play(10)
+    eq(#t.records(), 1, 'only the other one')
+end)
+
+test('off holds for another character, and is over with the next load', function()
+    local t = start()
+    t.play(5, {})
+    t.command('off')
+    local game = t.game
+    t.game, t.title = nil, true
+    t.play(5)
+    t.game, t.title = game, nil
+    t.play(10, { monster(5) })
+    eq(#t.records(), 0)
+    eq(t.heard('you turned it off'), 2, 'said again after the login')
+    eq(t.heard('Recording'), 1)
+    local again = start(t.dir)
+    again.play(5, { monster(5) })
+    eq(#again.records(), 1)
 end)
 
 -- ------------------------------------------------------------------------------------------------ marks
@@ -453,7 +545,8 @@ test('an error stops the recording and is said once', function()
     end
     eq(t.heard('Stopped'), 1)
     t.command('status')
-    eq(t.heard('Not recording'), 1)
+    t.command('on')
+    eq(t.heard('Not recording: an error stopped it.'), 2)
 end)
 
 -- ------------------------------------------------------------------------------------------------ pack and clear
@@ -584,7 +677,7 @@ test('status counts this zone and this session', function()
     t.command('pack')
     t.play(5, { monster(7) })
     t.command()
-    eq(t.heard('Recording'), 1)
+    eq(t.heard('Recording on Asura. /x/rcap off stops it.'), 2, 'at the start and now')
     eq(t.heard('This zone: 3 positions. This session: 3 new ones. Not packed yet: 1.'), 1)
     t.command('nonsense')
     eq(t.heard('rcap help'), 1)
@@ -623,7 +716,7 @@ end)
 test('two clients on two servers: each record stands below the right head', function()
     local a = start()
     local b = start(a.dir)
-    b.game.world, b.game.world_name = 28, 'Bismarck'
+    b.game.world = 28
     a.play(5, { monster(5) }) a.capture:save()
     b.play(5, { monster(6) }) b.capture:save()
     a.play(5, { monster(7) }) a.capture:save()

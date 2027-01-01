@@ -46,17 +46,23 @@ To update, copy the new folder over the old one. Your data stays. If you changed
 
 ## Commands
 
-With Windower they begin with two slashes, as in `//rcap`. With Ashita it is one, as in `/rcap`.
+The addon records from the moment you load it. It says so in one line in the chat after each load and each login, such as `Recording on Asura. //rcap off stops it.` If it does not record, that line says why.
+
+With Windower the commands begin with two slashes, as in `//rcap`. With Ashita it is one, as in `/rcap`.
 
 | command | what it does |
 |---|---|
 | `rcap` or `rcap status` | says whether it records, and if not, why. Counts the positions of this zone and this session |
+| `rcap off` | stops recording |
+| `rcap on` | starts it again |
 | `rcap mark <note>` | records the place where you stand, with your note |
 | `rcap pack` | makes a file for you to send, says where it is, and starts a new one |
 | `rcap clear` | deletes the data that is not packed yet |
 | `rcap clear all` | deletes that and the archive |
 | `rcap yes` | the answer to the question that both `clear` commands ask |
 | `rcap help` | lists the commands |
+
+`rcap off` holds until you type `rcap on` or load the addon again, also if you change the zone or log in with another character. It is not saved, so each load starts with recording. While it is off, `rcap mark` does not work either, but `rcap pack` and `rcap clear` do. The addon still watches for fights and stores nothing of them, so that it does not take a monster that was chased in the meantime for an idle one.
 
 After a `clear` the addon records the same positions again. If you sent them already, we get them twice.
 
@@ -74,7 +80,7 @@ If you send it to us through an issue, you allow Remapster to use and share it a
 
 ## Good to know
 
-**Only on retail servers.** A private server can have things in other places, so there the addon records nothing and says so once. It goes by the number of the server that the game itself has, and with Ashita also by its name. Such a check cannot stop anyone who wants to get around it, as you can change this code. It is there against mistakes. For the same reason we do not call the data verified.
+**Only on retail servers.** A private server can have things in other places, so there the addon records nothing. It says so once after each load or login. It goes by the number of the server that the game itself has. Ashita has that number only from the lobby, where you choose your character, so there the name has to fit too. Such a check cannot stop anyone who wants to get around it, as you can change this code. It is there against mistakes. For the same reason we do not call the data verified.
 
 **Monsters.** A monster may be on its way home after a chase. So once the addon has seen one fight, or claimed, hurt or charmed, it ignores that one until it has seen it dead. Going out of range and coming back does not count. If it dies out of your sight, or vanishes without dying, it stays ignored until you load the addon again. Two things can still put a wrong place into the data. A monster that comes into sight on its way home, after a chase that you did not see, looks idle and is recorded. And when you load the addon again or restart the game, it has forgotten who was in a fight.
 

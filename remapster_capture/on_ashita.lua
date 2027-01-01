@@ -32,7 +32,9 @@ local function read_game()
     local memory = AshitaCore:GetMemoryManager()
     local all, party, player = memory:GetEntity(), memory:GetParty(), memory:GetPlayer()
     local me = party:GetMemberTargetIndex(0)
-    if player:GetLoginStatus() ~= LOGGED_IN or player:GetIsZoning() ~= 0 or me == 0 or all:GetRawEntity(me) == nil then return nil end
+    if player:GetIsZoning() ~= 0 then return nil end
+    if player:GetLoginStatus() ~= LOGGED_IN then return nil, true end
+    if me == 0 or all:GetRawEntity(me) == nil then return nil end
     local entities, pets = {}, {}
     for index = 0, all:GetEntityMapSize() - 1 do
         if all:GetRawEntity(index) ~= nil then
@@ -50,8 +52,8 @@ local function read_game()
     end
     local character = has_account and account.get_selected_character_index()
     return {
-        world = has_account and account.get_login_world_id(character) or nil, -- the number of the server
-        world_name = has_account and account.get_login_world_name(character) or '',
+        world = has_account
+            and core.world_of_lobby(account.get_login_world_id(character), account.get_login_world_name(character)) or nil,
         zone = party:GetMemberZone(0), busy = all:GetStatus(me) == IN_CUTSCENE,
         me = { x = all:GetLocalPositionX(me), y = all:GetLocalPositionY(me), z = all:GetLocalPositionZ(me) },
         entities = entities, pets = pets, -- Ashita does not tell the map

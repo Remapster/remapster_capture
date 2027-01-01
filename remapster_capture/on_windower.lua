@@ -26,7 +26,8 @@ end
 
 local function read_game()
     local info = windower.ffxi.get_info()
-    local me = info.logged_in and windower.ffxi.get_mob_by_target('me')
+    if not info.logged_in then return nil, true end
+    local me = windower.ffxi.get_mob_by_target('me')
     if not me then return nil end
     local entities, pets = {}, {}
     for index, m in pairs(windower.ffxi.get_mob_array()) do

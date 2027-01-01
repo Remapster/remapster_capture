@@ -7,7 +7,7 @@ local core = {}
 
 core.NAME = 'remapster_capture'
 core.COMMAND = 'rcap'
-core.VERSION = '2.0.0'
+core.VERSION = '2.1.0'
 core.FORMAT = 'remapster-capture/2' -- FORMAT.md describes it
 
 -- All in seconds, but the first.
@@ -24,6 +24,16 @@ local WORLDS = {
     [12] = 'Valefor', [14] = 'Leviathan', [15] = 'Odin', [19] = 'Quetzalcoatl', [20] = 'Siren', [23] = 'Ragnarok', [26] = 'Cerberus',
     [28] = 'Bismarck', [30] = 'Lakshmi', [31] = 'Asura',
 }
+
+-- The lobby, where you choose a character, has the same numbers plus this. Seen on retail on 2026-12-31 for two worlds: Asura is
+-- 127 there and Bahamut 100.
+local LOBBY = 96
+
+-- The number of the world for its number and name in the lobby, or nil if the two do not belong to the same retail world.
+function core.world_of_lobby(id, name)
+    local world = id and id - LOBBY
+    return name and WORLDS[world] == name and world or nil
+end
 
 -- What the game says that something is. It has other numbers for players, trusts and ships, and 0 for a slot not filled in yet.
 local KINDS = { [2] = 'npc', [34] = 'object', [16] = 'monster' }
@@ -126,7 +136,7 @@ function core.new(o)
         seen = {},        -- by id: what is known about each thing in this session
         session = 0,      -- how many positions are new in this session
         why = 'the character is not in the game', -- why it does not record, nil while it does
-        clear_since = 0,  -- when the last cutscene or change of zone was over
+        clear_since = 0,  -- when it last had a reason not to record
         next_scan = 0, next_save = 0,
     }, Capture)
     local fine, wants = pcall(function() return core.matcher(o.wanted or require('wanted'), o.say) end)
@@ -331,26 +341,42 @@ function Capture:map_of(e)
     return self.game.map_of and self.game.map_of(e)
 end
 
--- `game` is nil while the character is not in the game. Else it has: world (the number of the server), world_name (left out if the
--- loader has none), zone, busy (in a cutscene), me (x, y, z, index), entities, pets (which places in the table are pets), and
--- map_of(entity), if the loader can tell the map.
-function Capture:scan(now, game)
-    self.game = game
-    if game and game.busy then self.clear_since = now end -- things may stand elsewhere in it, but a fight still counts
-    if not game then
-        self.why = 'the character is not in the game'
-        self.clear_since = now
-        if #self.pending > 0 then self:save() end
-    elseif not WORLDS[game.world] or game.world_name and game.world_name ~= WORLDS[game.world] then
-        self.why = 'this is not surely a retail server'
-        if not self.told then
-            self.told = true
-            self.say('Nothing is recorded: ' .. self.why .. '.')
-        end
-    else
-        self.why = game.busy and 'a cutscene is running' or nil
-        for _, e in ipairs(game.entities) do self:look_at(now, e) end
+-- Why it does not record, or nil if it does.
+function Capture:reason()
+    local game = self.game
+    if self.broken then return 'an error stopped it' end
+    if game and not WORLDS[game.world] then
+        return 'this is not surely a retail server'
     end
+    if self.off then return 'you turned it off. ' .. self.typed .. ' on starts it' end
+    if not game then return 'the character is not in the game' end
+    if game.busy then return 'a cutscene is running' end
+end
+
+function Capture:say_whether()
+    self.say(self.why and 'Not recording: ' .. self.why .. '.'
+        or 'Recording on ' .. WORLDS[self.game.world] .. '. ' .. self.typed .. ' off stops it.')
+end
+
+-- `game` is nil while the character is not in the game. Else it has: world (the number of the server, nil if the loader is
+-- not sure of it), zone, busy (in a cutscene), me (x, y, z, index), entities, pets (which places in the table are pets), and
+-- map_of(entity), if the loader can tell the map. `logged_out` tells the title screen from a change of zone, as both have no game.
+function Capture:scan(now, game, logged_out)
+    self.game = game
+    self.why = self:reason()
+    -- Nothing is stored until SETTLE is over after this. But it still looks, as a fight counts also in a cutscene or while it is off.
+    if self.why then self.clear_since = now end
+    if logged_out then self.announced = false end
+    if not game then
+        if #self.pending > 0 then self:save() end
+        return
+    end
+    -- Once for each load or login. A cutscene will be over soon, so that is not worth a line.
+    if not self.announced and not (self.why and game.busy) then
+        self.announced = true
+        self:say_whether()
+    end
+    for _, e in ipairs(game.entities) do self:look_at(now, e) end
 end
 
 -- For every frame. `read` gives the game, see scan. An error must not come again with every frame, so the first one ends it.
@@ -365,7 +391,8 @@ function Capture:tick(now, read)
         end
     end)
     if not fine then
-        self.broken, self.why = true, 'an error stopped it'
+        self.broken = true
+        self.why = self:reason()
         self.say('Stopped after an error: ' .. tostring(problem))
     end
 end
@@ -375,10 +402,23 @@ end
 local commands = {}
 
 function commands.status(self)
-    self.say(self.why and 'Not recording: ' .. self.why .. '.' or 'Recording on ' .. WORLDS[self.game.world] .. '.')
+    self:say_whether()
     local here = 0
     for _, spots in pairs(self.game and self.spots[self.game.zone] or {}) do here = here + #spots end
     self.say(('This zone: %d positions. This session: %d new ones. Not packed yet: %d.'):format(here, self.session, self.unpacked + #self.pending))
+end
+
+-- This is not saved: each load starts with recording.
+function commands.off(self)
+    self.off = true
+    self.why = self:reason()
+    self:say_whether()
+end
+
+function commands.on(self)
+    self.off = false
+    self.why = self:reason()
+    self:say_whether()
 end
 
 function commands.mark(self, _, ...)
@@ -452,6 +492,7 @@ end
 
 function commands.help(self)
     self.say(self.typed .. ': whether it records, and how much')
+    self.say(self.typed .. ' off: stops recording, until you load the addon again or type ' .. self.typed .. ' on')
     self.say(self.typed .. ' mark <note>: records where you stand, with your note')
     self.say(self.typed .. ' pack: makes a file of the new data for you to send, and starts a new one')
     self.say(self.typed .. ' clear: deletes the data that is not packed. ' .. self.typed .. ' clear all: also the archive')

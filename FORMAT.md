@@ -4,7 +4,7 @@ A text file in ASCII, one record per line, with tabs between the fields. Lines e
 
 ```
 # format: remapster-capture/2
-# addon: remapster_capture 2.0.0
+# addon: remapster_capture 2.1.0
 # loader: Windower 4
 # server: 31 Asura
 # fields: kind, zone, id, name, x, y, z, map, model, time
@@ -15,7 +15,7 @@ mark	234	0	drop to the lower floor	114.000	-84.000	0.994	0		2027-01-01T12:01:00Z
 
 ## Lines with a #
 
-They begin with `# `. Those at the top hold for all records below them, until the next ones: the addon writes them again for each session and server, and also in between. `server` is the number and name of the retail server. `# end of file` closes a packed file. If it is missing, the file was cut off.
+They begin with `# `. Those at the top hold for all records below them, until the next ones: the addon writes them again for each session and server, and also in between. `server` is the number and name of the retail server, the same from both loaders. `# end of file` closes a packed file. If it is missing, the file was cut off.
 
 ## Fields
 
