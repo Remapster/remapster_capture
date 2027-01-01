@@ -113,8 +113,6 @@ If you send it to us through an issue, you allow Remapster to use and share it a
 
 **Two games at once.** Two characters on one computer can use the same folder. The addon looks at what the other one has written, so most things are stored once. Now and then one can be in the file twice.
 
-**If you had the old `remapster_capture`,** our own recorder before this one: its files in `data\captures` and `data\settings.xml` stay as they are. This version does not read them.
-
 ## For developers
 
 `capture_core.lua` decides everything, `missing.lua` is the list of what we need, made by [a script in Remapster](https://github.com/Remapster/Remapster/blob/master/tools/gatherers/missing.py), and `on_windower.lua` and `on_ashita.lua` read the game. The tests need only Lua: `lua5.1 tests/run.lua` or `luajit tests/run.lua`.
