@@ -53,6 +53,8 @@ local function npc(index, name, fields)
     return e
 end
 
+local RECORDING = 'Recording on Asura. /x/rcap off stops it, /x/rcap missing shows what is still missing here.'
+
 local WANTED = { names = { 'Home Point #1', '???' }, patterns = { '^Waypoint' }, ids = { id_of(77) } }
 
 -- A capture in a folder of its own, with a clock and a game that the test moves on.
@@ -339,7 +341,7 @@ end)
 
 test('it says once for each load or login that it records, not for each zone', function()
     local t = start()
-    local function recording() return t.heard('Recording on Asura. /x/rcap off stops it.') end
+    local function recording() return t.heard(RECORDING) end
     local game = t.game
     t.game, t.title = nil, true
     t.play(5)
@@ -394,7 +396,7 @@ test('off stores nothing, on starts again', function()
     t.command('pack')
     eq(t.heard('Packed 1 positions'), 1)
     t.command('on')
-    eq(t.said[#t.said], 'Recording on Asura. /x/rcap off stops it.')
+    eq(t.said[#t.said], RECORDING)
     t.play(5)
     eq(#t.records(), 2, 'on again')
 end)
@@ -435,7 +437,26 @@ local MISSING = {
 }
 local HINT = '\n/x/rcap missing hides this'
 
-local function with_list(dir, missing) return start(dir, nil, missing or MISSING) end
+-- With the box on, as the player left it.
+local function with_list(dir, missing)
+    local t = start(dir, nil, missing or MISSING)
+    if not dir then t.capture.settings.missing, t.capture.changed = 'on', true end
+    return t
+end
+
+test('there is no box until it is switched on, and the first line tells of it', function()
+    local t = start(nil, nil, MISSING)
+    t.play(5, { npc(1, 'Home Point #1') })
+    eq(t.capture.box, nil)
+    eq(table.concat(t.said, '|'), RECORDING)
+    t.command('missing')
+    eq(t.capture.box, 'West Ronfaure: 1 of 4 recorded. Still missing:\nWaypoint (3)' .. HINT)
+    t.capture:save()
+    t = start(t.dir, nil, MISSING)
+    t.play(1, {})
+    eq(t.capture.box ~= nil, true, 'after a load')
+    eq(table.concat(t.said, '|'), 'Recording on Asura. /x/rcap off stops it.')
+end)
 
 test('the box says what is missing, and what is recorded goes from it', function()
     local t = with_list()
@@ -565,7 +586,7 @@ end)
 test('a damaged settings.txt does no harm', function()
     local t = with_list()
     local file = io.open(t.dir .. 'settings.txt', 'wb')
-    file:write('x = abc\ny = 5\n\0\n= = =')
+    file:write('missing = on\nx = abc\ny = 5\n\0\n= = =')
     file:close()
     t = with_list(t.dir)
     t.play(1, {})
@@ -835,7 +856,7 @@ test('status counts this zone and this session', function()
     t.command('pack')
     t.play(5, { monster(7) })
     t.command()
-    eq(t.heard('Recording on Asura. /x/rcap off stops it.'), 2, 'at the start and now')
+    eq(t.heard(RECORDING), 2, 'at the start and now')
     eq(t.heard('This zone: 3 positions. This session: 3 new ones. Not packed yet: 1.'), 1)
     t.command('nonsense')
     eq(t.heard('rcap help'), 1)

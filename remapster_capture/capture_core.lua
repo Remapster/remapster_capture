@@ -319,7 +319,7 @@ end
 -- `box` is its text, or nil while there is none. The loaders draw it.
 
 function Capture:load_settings()
-    self.settings = { missing = 'on' } -- and x and y, once it was moved
+    self.settings = { missing = 'off' } -- and x and y, once it was moved
     local file = io.open(self.dir .. 'settings.txt', 'rb')
     if not file then return end
     for name, value in (file:read('*a') or ''):gmatch('(%l+) = (%w+)') do self.settings[name] = tonumber(value) or value end
@@ -459,8 +459,12 @@ function Capture:reason()
 end
 
 function Capture:say_whether()
-    self.say(self.why and 'Not recording: ' .. self.why .. '.'
-        or 'Recording on ' .. WORLDS[self.game.world] .. '. ' .. self.typed .. ' off stops it.')
+    if self.why then
+        self.say('Not recording: ' .. self.why .. '.')
+    else
+        self.say('Recording on ' .. WORLDS[self.game.world] .. '. ' .. self.typed .. ' off stops it'
+            .. (self.settings.missing == 'on' and '.' or ', ' .. self.typed .. ' missing shows what is still missing here.'))
+    end
 end
 
 -- `game` is nil while the character is not in the game. Else it has: world (the number of the server, nil if the loader is
