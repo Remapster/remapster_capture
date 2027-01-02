@@ -29,7 +29,7 @@ Synergy Furnace (2)
 
 Drag it with the mouse to where you want it. Typing `rcap missing` again hides it. The addon remembers both, and starts without the box until you turn it on. The box is not there while the addon does not record, in cutscenes, while you change the zone, and in zones where nothing is on the list.
 
-The list has only what stands in one place, what everybody can see, and what we know to be there, so you can finish it. Chests, gathering points and `???` are not on it, as they move. Monsters are not either. They are all recorded just the same when you see them, and we need them too. If you find a home point that is not on the list, all the better.
+The list has only what stands in one place, what everybody can see, and what we know to be there, so you can finish it. Chests, gathering points and `???` are not on it, as they move. Monsters are not either. They are all recorded just the same when you see them, and we need them too.
 
 Someone else may have sent us the same things already. That is fine: we take a position only when several players agree on it.
 
