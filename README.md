@@ -22,18 +22,14 @@ Each position has the zone, the id and name of the thing, its kind, the coordina
 Type `rcap missing`, and a small box shows what we still need from the zone you are in: how many things are on the list, how many of them you have recorded, and the names of the others. What you walk past goes from the list. When you have everything, the box goes away and the chat says so.
 
 ```
-Bastok Mines: 1 of 7 recorded. Still missing:
-Home Point #1
-Home Point #3
-Survival Guide
-Auction Counter
+Bastok Mines: 1 of 3 recorded. Still missing:
 Synergy Furnace (2)
 //rcap missing hides this
 ```
 
 Drag it with the mouse to where you want it. Typing `rcap missing` again hides it. The addon remembers both, and starts without the box until you turn it on. The box is not there while the addon does not record, in cutscenes, while you change the zone, and in zones where nothing is on the list.
 
-The list has only what stands in one place, what everybody can see, and what we know to be there, so you can finish it. Chests, gathering points and `???` are not on it, as they move. Monsters are not either. They are all recorded just the same when you see them, and we need them too. If you find a home point that is not on the list, all the better.
+The list has only what stands in one place, what everybody can see, and what we know to be there, so you can finish it. Chests, gathering points and `???` are not on it, as they move. Monsters are not either. They are all recorded just the same when you see them, and we need them too.
 
 Someone else may have sent us the same things already. That is fine: we take a position only when several players agree on it.
 
