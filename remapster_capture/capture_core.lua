@@ -7,7 +7,7 @@ local core = {}
 
 core.NAME = 'remapster_capture'
 core.COMMAND = 'rcap'
-core.VERSION = '2.2.0'
+core.VERSION = '2.2.1'
 core.FORMAT = 'remapster-capture/2' -- FORMAT.md describes it
 
 -- All in seconds, but the first.

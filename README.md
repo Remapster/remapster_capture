@@ -22,11 +22,7 @@ Each position has the zone, the id and name of the thing, its kind, the coordina
 Type `rcap missing`, and a small box shows what we still need from the zone you are in: how many things are on the list, how many of them you have recorded, and the names of the others. What you walk past goes from the list. When you have everything, the box goes away and the chat says so.
 
 ```
-Bastok Mines: 1 of 7 recorded. Still missing:
-Home Point #1
-Home Point #3
-Survival Guide
-Auction Counter
+Bastok Mines: 1 of 3 recorded. Still missing:
 Synergy Furnace (2)
 //rcap missing hides this
 ```
